@@ -6,9 +6,8 @@ use crate::renderer::clip_type::ClipType;
 use crate::text_layout::D2DTextLayout;
 use crate::to_d2d::{AsD2dColor, IntoD2DTransform};
 use flor_base::graphics::{
-    Error, Gradient, HitTestResult, ImageDrawOptions, LayoutText, ParagraphAlignment, Path,
-    PathCommand, PathDrawOptions, Render, RenderContext, ScaleMode, SurfaceDrawOptions,
-    TextAlignment, TextChunk, TextDrawOptions, TextFormatHandle, TextTrimming, WordWrapping,
+    Error, Gradient, ImageDrawOptions, LayoutText, Path, PathCommand, PathDrawOptions, Render,
+    RenderContext, ScaleMode, SurfaceDrawOptions, TextChunk, TextDrawOptions, TextFormatHandle,
 };
 use flor_base::types::{Color, Rect, Transform2D};
 use log::debug;
@@ -17,7 +16,7 @@ use std::fmt::{Debug, Formatter};
 use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use std::{fmt, slice};
-use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR};
+use windows::core::{w, Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_BEZIER_SEGMENT, D2D1_BORDER_MODE, D2D1_BORDER_MODE_HARD, D2D1_COLOR_F,
@@ -43,14 +42,8 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteTextLayout, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_HIT_TEST_METRICS, DWRITE_LINE_METRICS,
-    DWRITE_LINE_SPACING_METHOD_DEFAULT, DWRITE_LINE_SPACING_METHOD_UNIFORM,
-    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_PARAGRAPH_ALIGNMENT_FAR, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_JUSTIFIED, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_TRIMMING_GRANULARITY_NONE, DWRITE_TRIMMING_GRANULARITY_WORD,
-    DWRITE_WORD_WRAPPING_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_RANGE,
 };
 use windows_numerics::{Matrix3x2, Vector2};
 
@@ -2529,71 +2522,6 @@ impl D2DRenderer {
         };
 
         Ok(effect)
-    }
-
-    fn apply_text_chunks(
-        &self,
-        text_layout: &impl Interface,
-        text: &str,
-        chunks: Option<
-            &[TextChunk<
-                <D2DRenderer as RenderContext>::BrushHandle,
-                <D2DRenderer as RenderContext>::TextFormatHandle,
-            >],
-        >,
-    ) -> Result<(), D2DError> {
-        // 辅助函数：将 UTF-8 索引转换为 UTF-16 索引
-        let utf8_to_utf16 = |text: &str, utf8_idx: usize| -> usize {
-            let mut utf16_idx = 0;
-            let mut current_utf8 = 0;
-
-            for c in text.chars() {
-                if current_utf8 >= utf8_idx {
-                    break;
-                }
-                utf16_idx += c.len_utf16();
-                current_utf8 += c.len_utf8();
-            }
-
-            utf16_idx
-        };
-
-        unsafe {
-            let text_layout = text_layout.cast::<IDWriteTextLayout>()?;
-            if let Some(chunks) = chunks {
-                for chunk in chunks {
-                    let end = chunk.start + chunk.length;
-                    if end <= text.len() {
-                        let start_utf16 = utf8_to_utf16(text, chunk.start);
-                        let end_utf16 = utf8_to_utf16(text, end);
-
-                        let chunk_range = DWRITE_TEXT_RANGE {
-                            startPosition: start_utf16 as u32,
-                            length: (end_utf16 - start_utf16) as u32,
-                        };
-
-                        // 设置画笔
-                        text_layout.SetDrawingEffect(chunk.brush.raw(), chunk_range)?;
-
-                        // 直接使用 D2DTextFormatHandle 的方法获取属性
-                        let (weight, style, stretch) = chunk.text_format.map_props();
-
-                        // 设置字体家族
-                        let family_name_utf16 = HSTRING::from(chunk.text_format.font_family_name());
-                        text_layout.SetFontFamilyName(&family_name_utf16, chunk_range)?;
-
-                        // 设置字体大小
-                        text_layout.SetFontSize(chunk.text_format.font_size(), chunk_range)?;
-
-                        // 设置字重、字体样式和拉伸
-                        text_layout.SetFontWeight(weight, chunk_range)?;
-                        text_layout.SetFontStyle(style, chunk_range)?;
-                        text_layout.SetFontStretch(stretch, chunk_range)?;
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 
     /// 内部辅助：创建并压入 Layer
