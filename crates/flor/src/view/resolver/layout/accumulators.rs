@@ -19,48 +19,52 @@ use taffy::{FlexDirection, FlexWrap};
 #[cfg(feature = "layout-grid")]
 use taffy::{GridAutoFlow, GridPlacement, Line};
 
+type UnitLp = (LengthPercentage, Unit);
+type UnitLpa = (LengthPercentageAuto, Unit);
+type UnitDim = (Dimension, Unit);
+
 #[derive(Default)]
 #[allow(dead_code)] // Fields may be unused depending on feature flags
 pub(crate) struct LayoutAccumulator {
     updates: Vec<(LayoutKey, Layout)>,
 
     // Padding
-    pl: Option<LengthPercentage>,
-    pr: Option<LengthPercentage>,
-    pt: Option<LengthPercentage>,
-    pb: Option<LengthPercentage>,
+    pl: Option<UnitLp>,
+    pr: Option<UnitLp>,
+    pt: Option<UnitLp>,
+    pb: Option<UnitLp>,
 
     // Margin
-    ml: Option<LengthPercentageAuto>,
-    mr: Option<LengthPercentageAuto>,
-    mt: Option<LengthPercentageAuto>,
-    mb: Option<LengthPercentageAuto>,
+    ml: Option<UnitLpa>,
+    mr: Option<UnitLpa>,
+    mt: Option<UnitLpa>,
+    mb: Option<UnitLpa>,
 
     // Inset
-    il: Option<LengthPercentageAuto>,
-    ir: Option<LengthPercentageAuto>,
-    it: Option<LengthPercentageAuto>,
-    ib: Option<LengthPercentageAuto>,
+    il: Option<UnitLpa>,
+    ir: Option<UnitLpa>,
+    it: Option<UnitLpa>,
+    ib: Option<UnitLpa>,
 
     // Border
-    bd_l: Option<LengthPercentage>,
-    bd_r: Option<LengthPercentage>,
-    bd_t: Option<LengthPercentage>,
-    bd_b: Option<LengthPercentage>,
+    bd_l: Option<UnitLp>,
+    bd_r: Option<UnitLp>,
+    bd_t: Option<UnitLp>,
+    bd_b: Option<UnitLp>,
 
     // Size
-    w: Option<Dimension>,
-    h: Option<Dimension>,
-    min_w: Option<Dimension>,
-    min_h: Option<Dimension>,
-    max_w: Option<Dimension>,
-    max_h: Option<Dimension>,
+    w: Option<UnitDim>,
+    h: Option<UnitDim>,
+    min_w: Option<UnitDim>,
+    min_h: Option<UnitDim>,
+    max_w: Option<UnitDim>,
+    max_h: Option<UnitDim>,
 
     // Gap
     #[cfg(any(feature = "layout-flex", feature = "layout-grid"))]
-    gap_w: Option<LengthPercentage>,
+    gap_w: Option<UnitLp>,
     #[cfg(any(feature = "layout-flex", feature = "layout-grid"))]
-    gap_h: Option<LengthPercentage>,
+    gap_h: Option<UnitLp>,
 
     // Overflow
     of_x: Option<Overflow>,
@@ -88,38 +92,38 @@ impl LayoutAccumulator {
 
         // === Padding (Specific) ===
         if let Some(suffix) = class.strip_prefix("pl-") {
-            if let Some(v) = cfg.resolve_lp(suffix) {
+            if let Some(v) = cfg.resolve_lp_unit(suffix) {
                 self.pl = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("pr-") {
-            if let Some(v) = cfg.resolve_lp(suffix) {
+            if let Some(v) = cfg.resolve_lp_unit(suffix) {
                 self.pr = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("pt-") {
-            if let Some(v) = cfg.resolve_lp(suffix) {
+            if let Some(v) = cfg.resolve_lp_unit(suffix) {
                 self.pt = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("pb-") {
-            if let Some(v) = cfg.resolve_lp(suffix) {
+            if let Some(v) = cfg.resolve_lp_unit(suffix) {
                 self.pb = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("px-") {
-            if let Some(v) = cfg.resolve_lp(suffix) {
+            if let Some(v) = cfg.resolve_lp_unit(suffix) {
                 self.pl = Some(v);
                 self.pr = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("py-") {
-            if let Some(v) = cfg.resolve_lp(suffix) {
+            if let Some(v) = cfg.resolve_lp_unit(suffix) {
                 self.pt = Some(v);
                 self.pb = Some(v);
                 return;
@@ -127,7 +131,7 @@ impl LayoutAccumulator {
         }
         // === Padding (Generic) ===
         if let Some(suffix) = class.strip_prefix("p-") {
-            if let Some(v) = cfg.resolve_lp(suffix) {
+            if let Some(v) = cfg.resolve_lp_unit(suffix) {
                 self.pl = Some(v);
                 self.pr = Some(v);
                 self.pt = Some(v);
@@ -138,38 +142,38 @@ impl LayoutAccumulator {
 
         // === Margin (Specific) ===
         if let Some(suffix) = class.strip_prefix("ml-") {
-            if let Some(v) = cfg.resolve_lpa(suffix) {
+            if let Some(v) = cfg.resolve_lpa_unit(suffix) {
                 self.ml = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("mr-") {
-            if let Some(v) = cfg.resolve_lpa(suffix) {
+            if let Some(v) = cfg.resolve_lpa_unit(suffix) {
                 self.mr = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("mt-") {
-            if let Some(v) = cfg.resolve_lpa(suffix) {
+            if let Some(v) = cfg.resolve_lpa_unit(suffix) {
                 self.mt = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("mb-") {
-            if let Some(v) = cfg.resolve_lpa(suffix) {
+            if let Some(v) = cfg.resolve_lpa_unit(suffix) {
                 self.mb = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("mx-") {
-            if let Some(v) = cfg.resolve_lpa(suffix) {
+            if let Some(v) = cfg.resolve_lpa_unit(suffix) {
                 self.ml = Some(v);
                 self.mr = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("my-") {
-            if let Some(v) = cfg.resolve_lpa(suffix) {
+            if let Some(v) = cfg.resolve_lpa_unit(suffix) {
                 self.mt = Some(v);
                 self.mb = Some(v);
                 return;
@@ -177,7 +181,7 @@ impl LayoutAccumulator {
         }
         // === Margin (Generic) ===
         if let Some(suffix) = class.strip_prefix("m-") {
-            if let Some(v) = cfg.resolve_lpa(suffix) {
+            if let Some(v) = cfg.resolve_lpa_unit(suffix) {
                 self.ml = Some(v);
                 self.mr = Some(v);
                 self.mt = Some(v);
@@ -188,38 +192,38 @@ impl LayoutAccumulator {
 
         // === Inset (Specific) ===
         if let Some(suffix) = class.strip_prefix("left-") {
-            if let Some(v) = cfg.resolve_lpa(suffix) {
+            if let Some(v) = cfg.resolve_lpa_unit(suffix) {
                 self.il = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("right-") {
-            if let Some(v) = cfg.resolve_lpa(suffix) {
+            if let Some(v) = cfg.resolve_lpa_unit(suffix) {
                 self.ir = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("top-") {
-            if let Some(v) = cfg.resolve_lpa(suffix) {
+            if let Some(v) = cfg.resolve_lpa_unit(suffix) {
                 self.it = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("bottom-") {
-            if let Some(v) = cfg.resolve_lpa(suffix) {
+            if let Some(v) = cfg.resolve_lpa_unit(suffix) {
                 self.ib = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("inset-x-") {
-            if let Some(v) = cfg.resolve_lpa(suffix) {
+            if let Some(v) = cfg.resolve_lpa_unit(suffix) {
                 self.il = Some(v);
                 self.ir = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("inset-y-") {
-            if let Some(v) = cfg.resolve_lpa(suffix) {
+            if let Some(v) = cfg.resolve_lpa_unit(suffix) {
                 self.it = Some(v);
                 self.ib = Some(v);
                 return;
@@ -227,7 +231,7 @@ impl LayoutAccumulator {
         }
         // === Inset (Generic) ===
         if let Some(suffix) = class.strip_prefix("inset-") {
-            if let Some(v) = cfg.resolve_lpa(suffix) {
+            if let Some(v) = cfg.resolve_lpa_unit(suffix) {
                 self.il = Some(v);
                 self.ir = Some(v);
                 self.it = Some(v);
@@ -238,45 +242,45 @@ impl LayoutAccumulator {
 
         // === Border ===
         if let Some(suffix) = class.strip_prefix("border-l-") {
-            if let Some(v) = cfg.resolve_lp(suffix) {
+            if let Some(v) = cfg.resolve_lp_unit(suffix) {
                 self.bd_l = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("border-r-") {
-            if let Some(v) = cfg.resolve_lp(suffix) {
+            if let Some(v) = cfg.resolve_lp_unit(suffix) {
                 self.bd_r = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("border-t-") {
-            if let Some(v) = cfg.resolve_lp(suffix) {
+            if let Some(v) = cfg.resolve_lp_unit(suffix) {
                 self.bd_t = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("border-b-") {
-            if let Some(v) = cfg.resolve_lp(suffix) {
+            if let Some(v) = cfg.resolve_lp_unit(suffix) {
                 self.bd_b = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("border-x-") {
-            if let Some(v) = cfg.resolve_lp(suffix) {
+            if let Some(v) = cfg.resolve_lp_unit(suffix) {
                 self.bd_l = Some(v);
                 self.bd_r = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("border-y-") {
-            if let Some(v) = cfg.resolve_lp(suffix) {
+            if let Some(v) = cfg.resolve_lp_unit(suffix) {
                 self.bd_t = Some(v);
                 self.bd_b = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("border-") {
-            if let Some(v) = cfg.resolve_lp(suffix) {
+            if let Some(v) = cfg.resolve_lp_unit(suffix) {
                 self.bd_l = Some(v);
                 self.bd_r = Some(v);
                 self.bd_t = Some(v);
@@ -285,81 +289,81 @@ impl LayoutAccumulator {
             }
         }
         if class == "border" {
-            self.bd_l = Some(LengthPercentage::Length(1.0));
-            self.bd_r = Some(LengthPercentage::Length(1.0));
-            self.bd_t = Some(LengthPercentage::Length(1.0));
-            self.bd_b = Some(LengthPercentage::Length(1.0));
+            self.bd_l = Some((LengthPercentage::Length(1.0), Unit::default()));
+            self.bd_r = Some((LengthPercentage::Length(1.0), Unit::default()));
+            self.bd_t = Some((LengthPercentage::Length(1.0), Unit::default()));
+            self.bd_b = Some((LengthPercentage::Length(1.0), Unit::default()));
             return;
         }
 
         // === Sizing ===
         if let Some(suffix) = class.strip_prefix("w-") {
             if suffix == "screen" {
-                self.w = Some(Dimension::Length(cfg.vw_to_px(100.0)));
+                self.w = Some((Dimension::Length(100.0), Unit::Vw));
                 return;
             }
-            if let Some(v) = cfg.resolve_dim(suffix) {
+            if let Some(v) = cfg.resolve_dim_unit(suffix) {
                 self.w = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("h-") {
             if suffix == "screen" {
-                self.h = Some(Dimension::Length(cfg.vh_to_px(100.0)));
+                self.h = Some((Dimension::Length(100.0), Unit::Vh));
                 return;
             }
-            if let Some(v) = cfg.resolve_dim(suffix) {
+            if let Some(v) = cfg.resolve_dim_unit(suffix) {
                 self.h = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("min-w-") {
             if suffix == "screen" {
-                self.min_w = Some(Dimension::Length(cfg.vw_to_px(100.0)));
+                self.min_w = Some((Dimension::Length(100.0), Unit::Vw));
                 return;
             }
-            if let Some(v) = cfg.resolve_dim(suffix) {
+            if let Some(v) = cfg.resolve_dim_unit(suffix) {
                 self.min_w = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("min-h-") {
             if suffix == "screen" {
-                self.min_h = Some(Dimension::Length(cfg.vh_to_px(100.0)));
+                self.min_h = Some((Dimension::Length(100.0), Unit::Vh));
                 return;
             }
-            if let Some(v) = cfg.resolve_dim(suffix) {
+            if let Some(v) = cfg.resolve_dim_unit(suffix) {
                 self.min_h = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("max-w-") {
             if suffix == "screen" {
-                self.max_w = Some(Dimension::Length(cfg.vw_to_px(100.0)));
+                self.max_w = Some((Dimension::Length(100.0), Unit::Vw));
                 return;
             }
-            if let Some(v) = cfg.resolve_dim(suffix) {
+            if let Some(v) = cfg.resolve_dim_unit(suffix) {
                 self.max_w = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("max-h-") {
             if suffix == "screen" {
-                self.max_h = Some(Dimension::Length(cfg.vh_to_px(100.0)));
+                self.max_h = Some((Dimension::Length(100.0), Unit::Vh));
                 return;
             }
-            if let Some(v) = cfg.resolve_dim(suffix) {
+            if let Some(v) = cfg.resolve_dim_unit(suffix) {
                 self.max_h = Some(v);
                 return;
             }
         }
         if let Some(suffix) = class.strip_prefix("size-") {
             if suffix == "screen" {
-                self.w = Some(Dimension::Length(cfg.vw_to_px(100.0)));
-                self.h = Some(Dimension::Length(cfg.vh_to_px(100.0)));
+                self.w = Some((Dimension::Length(100.0), Unit::Vw));
+                self.h = Some((Dimension::Length(100.0), Unit::Vh));
                 return;
             }
-            if let Some(v) = cfg.resolve_dim(suffix) {
+            if let Some(v) = cfg.resolve_dim_unit(suffix) {
                 self.w = Some(v);
                 self.h = Some(v);
                 return;
@@ -370,19 +374,19 @@ impl LayoutAccumulator {
         #[cfg(any(feature = "layout-flex", feature = "layout-grid"))]
         {
             if let Some(suffix) = class.strip_prefix("gap-x-") {
-                if let Some(v) = cfg.resolve_lp(suffix) {
+                if let Some(v) = cfg.resolve_lp_unit(suffix) {
                     self.gap_w = Some(v);
                     return;
                 }
             }
             if let Some(suffix) = class.strip_prefix("gap-y-") {
-                if let Some(v) = cfg.resolve_lp(suffix) {
+                if let Some(v) = cfg.resolve_lp_unit(suffix) {
                     self.gap_h = Some(v);
                     return;
                 }
             }
             if let Some(suffix) = class.strip_prefix("gap-") {
-                if let Some(v) = cfg.resolve_lp(suffix) {
+                if let Some(v) = cfg.resolve_lp_unit(suffix) {
                     self.gap_w = Some(v);
                     self.gap_h = Some(v);
                     return;
@@ -660,7 +664,7 @@ impl LayoutAccumulator {
                     .push((LayoutKey::FlexShrink, Layout::FlexShrink(1.0)));
                 self.updates.push((
                     LayoutKey::FlexBasis,
-                    Layout::FlexBasis(Dimension::Percent(0.0), Unit::Px),
+                    Layout::FlexBasis(Dimension::Percent(0.0), Unit::default()),
                 ));
             }
             #[cfg(feature = "layout-flex")]
@@ -671,7 +675,7 @@ impl LayoutAccumulator {
                     .push((LayoutKey::FlexShrink, Layout::FlexShrink(1.0)));
                 self.updates.push((
                     LayoutKey::FlexBasis,
-                    Layout::FlexBasis(Dimension::Auto, Unit::Px),
+                    Layout::FlexBasis(Dimension::Auto, Unit::default()),
                 ));
             }
             #[cfg(feature = "layout-flex")]
@@ -682,7 +686,7 @@ impl LayoutAccumulator {
                     .push((LayoutKey::FlexShrink, Layout::FlexShrink(1.0)));
                 self.updates.push((
                     LayoutKey::FlexBasis,
-                    Layout::FlexBasis(Dimension::Auto, Unit::Px),
+                    Layout::FlexBasis(Dimension::Auto, Unit::default()),
                 ));
             }
             #[cfg(feature = "layout-flex")]
@@ -693,7 +697,7 @@ impl LayoutAccumulator {
                     .push((LayoutKey::FlexShrink, Layout::FlexShrink(0.0)));
                 self.updates.push((
                     LayoutKey::FlexBasis,
-                    Layout::FlexBasis(Dimension::Auto, Unit::Px),
+                    Layout::FlexBasis(Dimension::Auto, Unit::default()),
                 ));
             }
             #[cfg(any(feature = "layout-flex", feature = "layout-grid"))]
@@ -776,9 +780,9 @@ impl LayoutAccumulator {
                             .push((LayoutKey::FlexShrink, Layout::FlexShrink(1.0)));
                     }
                     if let Some(suffix) = class.strip_prefix("basis-") {
-                        if let Some(v) = cfg.resolve_dim(suffix) {
+                        if let Some((v, unit)) = cfg.resolve_dim_unit(suffix) {
                             self.updates
-                                .push((LayoutKey::FlexBasis, Layout::FlexBasis(v, Unit::Px)));
+                                .push((LayoutKey::FlexBasis, Layout::FlexBasis(v, unit)));
                         }
                     }
                 }
@@ -833,7 +837,7 @@ impl LayoutAccumulator {
                     {
                         self.updates.push((
                             LayoutKey::ScrollbarWidth,
-                            Layout::ScrollbarWidth(v, Unit::Px),
+                            Layout::ScrollbarWidth(v, Unit::default()),
                         ));
                     }
                 }
@@ -909,121 +913,201 @@ impl LayoutAccumulator {
         }
 
         if self.pl.is_some() || self.pr.is_some() || self.pt.is_some() || self.pb.is_some() {
+            let (pl, pl_unit) = self
+                .pl
+                .unwrap_or((LengthPercentage::Length(0.0), Unit::default()));
+            let (pr, pr_unit) = self
+                .pr
+                .unwrap_or((LengthPercentage::Length(0.0), Unit::default()));
+            let (pt, pt_unit) = self
+                .pt
+                .unwrap_or((LengthPercentage::Length(0.0), Unit::default()));
+            let (pb, pb_unit) = self
+                .pb
+                .unwrap_or((LengthPercentage::Length(0.0), Unit::default()));
             selector.update(
                 state,
                 LayoutKey::Padding,
                 Layout::Padding(
                     Rect {
-                        left: self.pl.unwrap_or(LengthPercentage::Length(0.0)),
-                        right: self.pr.unwrap_or(LengthPercentage::Length(0.0)),
-                        top: self.pt.unwrap_or(LengthPercentage::Length(0.0)),
-                        bottom: self.pb.unwrap_or(LengthPercentage::Length(0.0)),
+                        left: pl,
+                        right: pr,
+                        top: pt,
+                        bottom: pb,
                     },
-                    Rect::default(),
+                    Rect {
+                        left: pl_unit,
+                        right: pr_unit,
+                        top: pt_unit,
+                        bottom: pb_unit,
+                    },
                 ),
             );
         }
 
         if self.ml.is_some() || self.mr.is_some() || self.mt.is_some() || self.mb.is_some() {
+            let (ml, ml_unit) = self
+                .ml
+                .unwrap_or((LengthPercentageAuto::Length(0.0), Unit::default()));
+            let (mr, mr_unit) = self
+                .mr
+                .unwrap_or((LengthPercentageAuto::Length(0.0), Unit::default()));
+            let (mt, mt_unit) = self
+                .mt
+                .unwrap_or((LengthPercentageAuto::Length(0.0), Unit::default()));
+            let (mb, mb_unit) = self
+                .mb
+                .unwrap_or((LengthPercentageAuto::Length(0.0), Unit::default()));
             selector.update(
                 state,
                 LayoutKey::Margin,
                 Layout::Margin(
                     Rect {
-                        left: self.ml.unwrap_or(LengthPercentageAuto::Length(0.0)),
-                        right: self.mr.unwrap_or(LengthPercentageAuto::Length(0.0)),
-                        top: self.mt.unwrap_or(LengthPercentageAuto::Length(0.0)),
-                        bottom: self.mb.unwrap_or(LengthPercentageAuto::Length(0.0)),
+                        left: ml,
+                        right: mr,
+                        top: mt,
+                        bottom: mb,
                     },
-                    Rect::default(),
+                    Rect {
+                        left: ml_unit,
+                        right: mr_unit,
+                        top: mt_unit,
+                        bottom: mb_unit,
+                    },
                 ),
             );
         }
 
         if self.il.is_some() || self.ir.is_some() || self.it.is_some() || self.ib.is_some() {
+            let (il, il_unit) = self
+                .il
+                .unwrap_or((LengthPercentageAuto::Auto, Unit::default()));
+            let (ir, ir_unit) = self
+                .ir
+                .unwrap_or((LengthPercentageAuto::Auto, Unit::default()));
+            let (it, it_unit) = self
+                .it
+                .unwrap_or((LengthPercentageAuto::Auto, Unit::default()));
+            let (ib, ib_unit) = self
+                .ib
+                .unwrap_or((LengthPercentageAuto::Auto, Unit::default()));
             selector.update(
                 state,
                 LayoutKey::Inset,
                 Layout::Inset(
                     Rect {
-                        left: self.il.unwrap_or(LengthPercentageAuto::Auto),
-                        right: self.ir.unwrap_or(LengthPercentageAuto::Auto),
-                        top: self.it.unwrap_or(LengthPercentageAuto::Auto),
-                        bottom: self.ib.unwrap_or(LengthPercentageAuto::Auto),
+                        left: il,
+                        right: ir,
+                        top: it,
+                        bottom: ib,
                     },
-                    Rect::default(),
+                    Rect {
+                        left: il_unit,
+                        right: ir_unit,
+                        top: it_unit,
+                        bottom: ib_unit,
+                    },
                 ),
             );
         }
 
         if self.bd_l.is_some() || self.bd_r.is_some() || self.bd_t.is_some() || self.bd_b.is_some()
         {
+            let (bd_l, bd_l_unit) = self
+                .bd_l
+                .unwrap_or((LengthPercentage::Length(0.0), Unit::default()));
+            let (bd_r, bd_r_unit) = self
+                .bd_r
+                .unwrap_or((LengthPercentage::Length(0.0), Unit::default()));
+            let (bd_t, bd_t_unit) = self
+                .bd_t
+                .unwrap_or((LengthPercentage::Length(0.0), Unit::default()));
+            let (bd_b, bd_b_unit) = self
+                .bd_b
+                .unwrap_or((LengthPercentage::Length(0.0), Unit::default()));
             selector.update(
                 state,
                 LayoutKey::Border,
                 Layout::Border(
                     Rect {
-                        left: self.bd_l.unwrap_or(LengthPercentage::Length(0.0)),
-                        right: self.bd_r.unwrap_or(LengthPercentage::Length(0.0)),
-                        top: self.bd_t.unwrap_or(LengthPercentage::Length(0.0)),
-                        bottom: self.bd_b.unwrap_or(LengthPercentage::Length(0.0)),
+                        left: bd_l,
+                        right: bd_r,
+                        top: bd_t,
+                        bottom: bd_b,
                     },
-                    Rect::default(),
+                    Rect {
+                        left: bd_l_unit,
+                        right: bd_r_unit,
+                        top: bd_t_unit,
+                        bottom: bd_b_unit,
+                    },
                 ),
             );
         }
 
         if self.w.is_some() || self.h.is_some() {
+            let (width, width_unit) = self.w.unwrap_or((Dimension::Auto, Unit::default()));
+            let (height, height_unit) = self.h.unwrap_or((Dimension::Auto, Unit::default()));
             selector.update(
                 state,
                 LayoutKey::Size,
                 Layout::Size(
+                    Size { width, height },
                     Size {
-                        width: self.w.unwrap_or(Dimension::Auto),
-                        height: self.h.unwrap_or(Dimension::Auto),
+                        width: width_unit,
+                        height: height_unit,
                     },
-                    Size::default(),
                 ),
             );
         }
         if self.min_w.is_some() || self.min_h.is_some() {
+            let (width, width_unit) = self.min_w.unwrap_or((Dimension::Auto, Unit::default()));
+            let (height, height_unit) = self.min_h.unwrap_or((Dimension::Auto, Unit::default()));
             selector.update(
                 state,
                 LayoutKey::MinSize,
                 Layout::MinSize(
+                    Size { width, height },
                     Size {
-                        width: self.min_w.unwrap_or(Dimension::Auto),
-                        height: self.min_h.unwrap_or(Dimension::Auto),
+                        width: width_unit,
+                        height: height_unit,
                     },
-                    Size::default(),
                 ),
             );
         }
         if self.max_w.is_some() || self.max_h.is_some() {
+            let (width, width_unit) = self.max_w.unwrap_or((Dimension::Auto, Unit::default()));
+            let (height, height_unit) = self.max_h.unwrap_or((Dimension::Auto, Unit::default()));
             selector.update(
                 state,
                 LayoutKey::MaxSize,
                 Layout::MaxSize(
+                    Size { width, height },
                     Size {
-                        width: self.max_w.unwrap_or(Dimension::Auto),
-                        height: self.max_h.unwrap_or(Dimension::Auto),
+                        width: width_unit,
+                        height: height_unit,
                     },
-                    Size::default(),
                 ),
             );
         }
 
         #[cfg(any(feature = "layout-flex", feature = "layout-grid"))]
         if self.gap_w.is_some() || self.gap_h.is_some() {
+            let (width, width_unit) = self
+                .gap_w
+                .unwrap_or((LengthPercentage::Length(0.0), Unit::default()));
+            let (height, height_unit) = self
+                .gap_h
+                .unwrap_or((LengthPercentage::Length(0.0), Unit::default()));
             selector.update(
                 state,
                 LayoutKey::Gap,
                 Layout::Gap(
+                    Size { width, height },
                     Size {
-                        width: self.gap_w.unwrap_or(LengthPercentage::Length(0.0)),
-                        height: self.gap_h.unwrap_or(LengthPercentage::Length(0.0)),
+                        width: width_unit,
+                        height: height_unit,
                     },
-                    Size::default(),
                 ),
             );
         }

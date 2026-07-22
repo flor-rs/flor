@@ -146,6 +146,7 @@ where
     #[inline]
     pub fn clear_cache(&mut self) {
         self.cache_data.write().clear();
+        self.unit_resolver.invalidate_sync();
         self.dirty.store(true, Ordering::Release);
     }
 
@@ -252,8 +253,7 @@ where
     }
 
     pub fn get_data_if_changed(&self, state: ControlState) -> Option<D> {
-        let dirty = self.dirty.load(Ordering::Acquire);
-        if dirty {
+        if self.dirty.swap(false, Ordering::AcqRel) {
             // 脏了一定要去拿数据
             return Some(self.get_data_clone(state));
         }

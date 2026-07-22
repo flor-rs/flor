@@ -41,6 +41,11 @@ impl UnitResolver {
         false
     }
 
+    #[inline]
+    pub fn invalidate_sync(&self) {
+        self.is_sync.store(false, Ordering::Release);
+    }
+
     // ========================================================================
     // 基础换算方法
     // ========================================================================
@@ -48,7 +53,7 @@ impl UnitResolver {
     /// rem 转 px
     #[inline]
     pub fn rem_to_px(&self, rem: f32) -> f32 {
-        rem * self.unit.load().rem_px.load(Ordering::Relaxed)
+        rem * self.unit.load().rem_px
     }
 
     /// pt 转 px (使用垂直 DPI)
@@ -56,27 +61,27 @@ impl UnitResolver {
     /// 公式: 1pt = dpi_y / 72 px
     #[inline]
     pub fn pt_to_px(&self, pt: f32) -> f32 {
-        pt * self.unit.load().dpi_y.load(Ordering::Relaxed) / 72.0
+        pt * self.unit.load().dpi_y / 72.0
     }
 
     /// pt 转 px (使用水平 DPI)
     #[inline]
     pub fn pt_to_px_x(&self, pt: f32) -> f32 {
-        pt * self.unit.load().dpi_x.load(Ordering::Relaxed) / 72.0
+        pt * self.unit.load().dpi_x / 72.0
     }
 
     /// vh 转 px
     /// 1vh = viewport_height / 100
     #[inline]
     pub fn vh_to_px(&self, vh: f32) -> f32 {
-        vh * self.unit.load().viewport_height.load(Ordering::Relaxed) / 100.0
+        vh * self.unit.load().viewport_height / 100.0
     }
 
     /// vw 转 px
     /// 1vw = viewport_width / 100
     #[inline]
     pub fn vw_to_px(&self, vw: f32) -> f32 {
-        vw * self.unit.load().viewport_width.load(Ordering::Relaxed) / 100.0
+        vw * self.unit.load().viewport_width / 100.0
     }
 
     // ========================================================================
@@ -105,6 +110,26 @@ impl UnitResolver {
             return v.parse::<f32>().ok().map(|n| self.vw_to_px(n));
         }
         value.parse::<f32>().ok().map(|n| self.rem_to_px(n * 0.25))
+    }
+
+    #[inline]
+    fn parse_unit_value(value: &str) -> Option<(f32, Unit)> {
+        if let Some(v) = value.strip_suffix("px") {
+            return v.parse::<f32>().ok().map(|n| (n, Unit::Px));
+        }
+        if let Some(v) = value.strip_suffix("rem") {
+            return v.parse::<f32>().ok().map(|n| (n, Unit::Rem));
+        }
+        if let Some(v) = value.strip_suffix("pt") {
+            return v.parse::<f32>().ok().map(|n| (n, Unit::Pt));
+        }
+        if let Some(v) = value.strip_suffix("vh") {
+            return v.parse::<f32>().ok().map(|n| (n, Unit::Vh));
+        }
+        if let Some(v) = value.strip_suffix("vw") {
+            return v.parse::<f32>().ok().map(|n| (n, Unit::Vw));
+        }
+        value.parse::<f32>().ok().map(|n| (n * 0.25, Unit::Rem))
     }
 
     /// 解析百分比后缀 `%`，返回百分比数值
@@ -227,6 +252,70 @@ impl UnitResolver {
         extract_bracket_value(suffix)
             .and_then(|v| self.parse_length_percentage(v))
             .or_else(|| self.parse_length_percentage(suffix))
+    }
+
+    pub fn resolve_lpa_unit(&self, suffix: &str) -> Option<(LengthPercentageAuto, Unit)> {
+        extract_bracket_value(suffix)
+            .and_then(Self::parse_length_percentage_auto_unit)
+            .or_else(|| Self::parse_length_percentage_auto_unit(suffix))
+    }
+
+    pub fn resolve_dim_unit(&self, suffix: &str) -> Option<(Dimension, Unit)> {
+        extract_bracket_value(suffix)
+            .and_then(Self::parse_dimension_unit)
+            .or_else(|| Self::parse_dimension_unit(suffix))
+    }
+
+    pub fn resolve_lp_unit(&self, suffix: &str) -> Option<(LengthPercentage, Unit)> {
+        extract_bracket_value(suffix)
+            .and_then(Self::parse_length_percentage_unit)
+            .or_else(|| Self::parse_length_percentage_unit(suffix))
+    }
+
+    fn parse_length_percentage_auto_unit(value: &str) -> Option<(LengthPercentageAuto, Unit)> {
+        if value == "auto" {
+            return Some((LengthPercentageAuto::Auto, Unit::default()));
+        }
+        if value == "full" {
+            return Some((LengthPercentageAuto::Percent(100.0), Unit::default()));
+        }
+        if let Some(pct) = Self::parse_percent(value) {
+            return Some((LengthPercentageAuto::Percent(pct), Unit::default()));
+        }
+        if let Some(pct) = Self::parse_fraction(value) {
+            return Some((LengthPercentageAuto::Percent(pct), Unit::default()));
+        }
+        Self::parse_unit_value(value)
+            .map(|(length, unit)| (LengthPercentageAuto::Length(length), unit))
+    }
+
+    fn parse_dimension_unit(value: &str) -> Option<(Dimension, Unit)> {
+        if value == "auto" || value == "fit" || value == "min" || value == "max" {
+            return Some((Dimension::Auto, Unit::default()));
+        }
+        if value == "full" {
+            return Some((Dimension::Percent(100.0), Unit::default()));
+        }
+        if let Some(pct) = Self::parse_percent(value) {
+            return Some((Dimension::Percent(pct), Unit::default()));
+        }
+        if let Some(pct) = Self::parse_fraction(value) {
+            return Some((Dimension::Percent(pct), Unit::default()));
+        }
+        Self::parse_unit_value(value).map(|(length, unit)| (Dimension::Length(length), unit))
+    }
+
+    fn parse_length_percentage_unit(value: &str) -> Option<(LengthPercentage, Unit)> {
+        if value == "full" {
+            return Some((LengthPercentage::Percent(100.0), Unit::default()));
+        }
+        if let Some(pct) = Self::parse_percent(value) {
+            return Some((LengthPercentage::Percent(pct), Unit::default()));
+        }
+        if let Some(pct) = Self::parse_fraction(value) {
+            return Some((LengthPercentage::Percent(pct), Unit::default()));
+        }
+        Self::parse_unit_value(value).map(|(length, unit)| (LengthPercentage::Length(length), unit))
     }
 
     pub fn parse_unit(&self, length: f32, value: Unit) -> f32 {
