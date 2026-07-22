@@ -5,7 +5,10 @@ use flor_base::types::Color;
 use heck::ToSnakeCase;
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
-use syn::{parse_macro_input, Data, DataEnum, DeriveInput, Fields, LitStr};
+use syn::{
+    parse_macro_input, Data, DataEnum, DeriveInput, Expr, ExprPath, Fields, GenericArgument,
+    GenericParam, Generics, LitStr, Type, TypePath, WhereClause,
+};
 
 #[proc_macro]
 pub fn color(input: TokenStream) -> TokenStream {
@@ -72,12 +75,65 @@ pub fn color(input: TokenStream) -> TokenStream {
 /// - `computed_fn = false` - 不生成 computed_xxx 独立函数
 /// - `data = Type` - 指定 Resolver 的 D 泛型类型，生成类型别名
 /// - `control = ControlName` - 显式指定控件名（用于 StyleBuilder），默认使用去除 `Style` 后缀的类型名
+/// - `impl_generics = <T>` - 指定 StyleBuilder impl 的泛型参数
+/// - `where_clause = "T: Clone"` - 指定 StyleBuilder impl 的 where 约束
 /// - `style_field = field_name` - 显式指定控件接收样式的字段名，默认为 `style`
 /// - `builder = false` - 跳过 StyleBuilder 生成
 /// - `default = false` - 不生成 Resolver 的 Default 实现
 #[proc_macro_derive(Resolver, attributes(resolver))]
 pub fn resolver_derive(input: TokenStream) -> TokenStream {
     generate_resolver_impl(input)
+}
+
+fn parse_where_clause_literal(lit: &LitStr) -> WhereClause {
+    let value = lit.value();
+    let value = value.trim();
+    let clause = if value.starts_with("where ") {
+        value.to_string()
+    } else {
+        format!("where {value}")
+    };
+
+    syn::parse_str::<WhereClause>(&clause)
+        .unwrap_or_else(|err| panic!("invalid resolver where_clause `{}`: {}", value, err))
+}
+
+fn default_control_type(
+    enum_name: &syn::Ident,
+    enum_name_str: &str,
+    impl_generics: Option<&Generics>,
+) -> Type {
+    let default_name = if enum_name_str.ends_with("Style") {
+        enum_name_str.strip_suffix("Style").unwrap().to_string()
+    } else {
+        enum_name_str.to_string()
+    };
+
+    if let Some(generics) = impl_generics {
+        let ident = syn::Ident::new(&default_name, enum_name.span());
+        let args = generics.params.iter().map(|param| match param {
+            GenericParam::Type(param) => {
+                let ident = &param.ident;
+                GenericArgument::Type(syn::parse_quote!(#ident))
+            }
+            GenericParam::Lifetime(param) => GenericArgument::Lifetime(param.lifetime.clone()),
+            GenericParam::Const(param) => {
+                let ident = &param.ident;
+                GenericArgument::Const(Expr::Path(ExprPath {
+                    attrs: Vec::new(),
+                    qself: None,
+                    path: syn::parse_quote!(#ident),
+                }))
+            }
+        });
+
+        Type::Path(TypePath {
+            qself: None,
+            path: syn::parse_quote!(#ident < #(#args),* >),
+        })
+    } else {
+        syn::parse_str::<Type>(&default_name).unwrap()
+    }
 }
 
 /// 核心代码生成逻辑
@@ -96,6 +152,8 @@ fn generate_resolver_impl(input: TokenStream) -> TokenStream {
     let mut generate_builder = true; // 默认生成 StyleBuilder 实现
     let mut data_type: Option<syn::Type> = None; // data = Type
     let mut control_type: Option<syn::Type> = None; // control = ControlName
+    let mut impl_generics_attr: Option<Generics> = None; // impl_generics = <T>
+    let mut where_clause_attr: Option<WhereClause> = None; // where_clause = "T: Bound"
     let mut style_field_name_attr: Option<syn::Ident> = None; // style_field = field_name
 
     for attr in input.attrs.iter() {
@@ -139,6 +197,16 @@ fn generate_resolver_impl(input: TokenStream) -> TokenStream {
                 let _: syn::Token![=] = meta.input.parse()?;
                 let ty: syn::Type = meta.input.parse()?;
                 control_type = Some(ty);
+            } else if meta.path.is_ident("impl_generics") {
+                // #[resolver(impl_generics = <T>)]
+                let _: syn::Token![=] = meta.input.parse()?;
+                let generics: Generics = meta.input.parse()?;
+                impl_generics_attr = Some(generics);
+            } else if meta.path.is_ident("where_clause") {
+                // #[resolver(where_clause = "T: Clone")]
+                let _: syn::Token![=] = meta.input.parse()?;
+                let lit: LitStr = meta.input.parse()?;
+                where_clause_attr = Some(parse_where_clause_literal(&lit));
             } else if meta.path.is_ident("style_field") {
                 // #[resolver(style_field = style)]
                 let _: syn::Token![=] = meta.input.parse()?;
@@ -507,22 +575,22 @@ fn generate_resolver_impl(input: TokenStream) -> TokenStream {
     // StyleBuilder implementation
     let style_builder_code = if generate_builder {
         let control_ty = control_type.unwrap_or_else(|| {
-            let default_name = if enum_name_str.ends_with("Style") {
-                enum_name_str.strip_suffix("Style").unwrap().to_string()
-            } else {
-                enum_name_str.clone()
-            };
-            syn::parse_str::<syn::Type>(&default_name).unwrap()
+            default_control_type(&enum_name, &enum_name_str, impl_generics_attr.as_ref())
         });
 
         let field_ident =
             style_field_name_attr.unwrap_or_else(|| syn::Ident::new("style", enum_name.span()));
+        let mut impl_generics = impl_generics_attr.unwrap_or_default();
+        if where_clause_attr.is_some() {
+            impl_generics.where_clause = where_clause_attr;
+        }
+        let (impl_generics, _, where_clause) = impl_generics.split_for_impl();
 
         quote! {
             // ==========================================
             // StyleBuilder implementation for control
             // ==========================================
-            impl #flor_crate::view::builder::StyleBuilder<#alias_name> for #control_ty {
+            impl #impl_generics #flor_crate::view::builder::StyleBuilder<#alias_name> for #control_ty #where_clause {
                 fn style(mut self, style_fn: impl Fn(#alias_name) -> #alias_name) -> Self {
                     self.#field_ident = style_fn(self.#field_ident);
                     self
