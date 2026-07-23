@@ -7,7 +7,7 @@ use crate::text_layout::D2DTextLayout;
 use crate::to_d2d::{AsD2dColor, IntoD2DTransform};
 use flor_base::graphics::{
     Error, Gradient, ImageDrawOptions, LayoutText, Path, PathCommand, PathDrawOptions, Render,
-    RenderContext, ScaleMode, SurfaceDrawOptions, TextChunk, TextDrawOptions, TextFormatHandle,
+    RenderContext, ScaleMode, SurfaceDrawOptions, TextDrawOptions,
 };
 use flor_base::types::{Color, Rect, Transform2D};
 use log::debug;
@@ -16,7 +16,7 @@ use std::fmt::{Debug, Formatter};
 use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use std::{fmt, slice};
-use windows::core::{w, Interface, HSTRING, PCWSTR};
+use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_BEZIER_SEGMENT, D2D1_BORDER_MODE, D2D1_BORDER_MODE_HARD, D2D1_COLOR_F,
@@ -41,9 +41,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION, D2D1_SHADOW_PROP_COLOR,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    IDWriteTextLayout, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_RANGE,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_LEADING,
 };
 use windows_numerics::{Matrix3x2, Vector2};
 
