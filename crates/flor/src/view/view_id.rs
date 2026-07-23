@@ -1,25 +1,25 @@
 use crate::error::Error;
-use crate::log_error::ResultLogExt;
 #[cfg(feature = "svg")]
 use crate::render::FlorSvgHandle;
 use crate::render::{FlorImageHandle, FlorRendererError, LoadRenderResource};
 use crate::signal::Id;
 use crate::view::control_state::ControlState;
 use crate::view::handler::ViewHandler;
-#[cfg(feature = "class")]
-use crate::view::resolver::Class;
-use crate::view::resolver::{parse_state_prefix, LayerId, LayoutResolver};
+use crate::view::resolver::{LayerId, LayoutResolver};
 use crate::view::{ScrollState, View, ViewState, VIEW_STORAGE};
 use crate::windows::{render_from_view_id, WindowBusDispatchEntry, WindowEntryVisit};
+#[cfg(feature = "class")]
+use crate::{
+    log_error::ResultLogExt,
+    view::resolver::{parse_state_prefix, Class},
+};
 use flor_base::graphics::RenderContext;
 #[cfg(feature = "drag-drop")]
 use flor_base::platform::{DragFormat, DropEffect, KeyState};
 use flor_base::platform::{MousePosition, WindowOperations};
 use flor_base::types::Transform2D;
-use once_cell::sync::Lazy;
 use parking_lot::RwLock;
 use platform::WindowId;
-use rustc_hash::FxHashMap;
 use slotmap::new_key_type;
 use std::any::Any;
 use std::fmt::{Display, Formatter};
@@ -34,9 +34,6 @@ impl Display for ViewId {
         f.write_str(&format!("ViewId {:?}", self))
     }
 }
-
-/// view不需要根据窗口进行分类隔离
-pub static VIEW_WINDOW: Lazy<FxHashMap<ViewId, WindowId>> = Lazy::new(|| FxHashMap::default());
 
 impl ViewId {
     #[inline]
