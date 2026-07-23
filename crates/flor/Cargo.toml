@@ -44,7 +44,8 @@ memory-font = ["flor-graphics-direct2d?/memory-font", "flor-graphics-opengl?/mem
 monitor = ["flor-platform/monitor"]
 hi-dpi = ["flor-platform/hi-dpi"]
 
-cross-thread-window-creation = ["flor-platform/cross-thread-window-creation"]
+event-loop-wakeup = ["flor-platform/event-loop-wakeup"]
+cross-thread-window-creation = ["event-loop-wakeup", "flor-platform/cross-thread-window-creation"]
 
 [dependencies]
 arc-swap = { workspace = true }

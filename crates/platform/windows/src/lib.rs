@@ -1,8 +1,8 @@
 use log::info;
-#[cfg(feature = "cross-thread-window-creation")]
+#[cfg(feature = "event-loop-wakeup")]
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
-#[cfg(feature = "cross-thread-window-creation")]
+#[cfg(feature = "event-loop-wakeup")]
 use windows::Win32::{
     Foundation::{LPARAM, WPARAM},
     System::Threading::GetCurrentThreadId,
@@ -50,19 +50,19 @@ pub mod events {
 pub use {proc_handler::*, window_id::WindowId, windows::core::Error};
 
 /// 事件循环所在线程的 Win32 线程 ID
-#[cfg(feature = "cross-thread-window-creation")]
+#[cfg(feature = "event-loop-wakeup")]
 static EVENT_LOOP_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 
 /// 在事件循环启动时调用，记录当前线程为事件循环线程。
 ///
 /// 必须在 `event_loop()` 入口处调用一次。
-#[cfg(feature = "cross-thread-window-creation")]
+#[cfg(feature = "event-loop-wakeup")]
 pub fn record_event_loop_thread() {
     let thread_id = unsafe { GetCurrentThreadId() };
     EVENT_LOOP_THREAD_ID.store(thread_id, Ordering::Release);
 }
 
-#[cfg(feature = "cross-thread-window-creation")]
+#[cfg(feature = "event-loop-wakeup")]
 pub fn is_event_loop_thread() -> bool {
     let thread_id = unsafe { GetCurrentThreadId() };
     let event_loop_thread_id = EVENT_LOOP_THREAD_ID.load(Ordering::Acquire);
@@ -76,7 +76,7 @@ pub fn is_event_loop_thread() -> bool {
 ///
 /// 向事件循环线程的消息队列投递一条空消息，
 /// 使 `MsgWaitForMultipleObjectsEx` 立即返回。
-#[cfg(feature = "cross-thread-window-creation")]
+#[cfg(feature = "event-loop-wakeup")]
 pub fn wake_event_loop() {
     let tid = EVENT_LOOP_THREAD_ID.load(Ordering::Acquire);
     if tid != 0 {
@@ -121,12 +121,13 @@ pub fn init() -> Result<(), Error> {
 }
 
 #[inline]
-pub fn handler_message() {
+pub fn dispatch_messages<F: Fn()>(after_dispatch: F) {
     unsafe {
         let mut msg = MSG::default();
         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            after_dispatch();
         }
     }
 }

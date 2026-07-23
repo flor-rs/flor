@@ -21,7 +21,8 @@ tray = ["flor-base/tray", "slotmap", "windows/Win32_UI_Shell", "windows/Win32_UI
 hi-dpi = []
 win7-compat = ["windows/Win32_System_LibraryLoader"]
 clipboard = ["windows/Win32_System_DataExchange", "windows/Win32_System_Memory", "flor-base/clipboard"]
-cross-thread-window-creation = []
+event-loop-wakeup = ["windows/Win32_System_Threading"]
+cross-thread-window-creation = ["event-loop-wakeup"]
 [dependencies]
 once_cell = { workspace = true }
 rustc-hash = { workspace = true, optional = true }

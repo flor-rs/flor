@@ -104,7 +104,7 @@ impl FlorGui {
     }
 
     pub fn event_loop(&self) -> Result<(), Error> {
-        #[cfg(feature = "cross-thread-window-creation")]
+        #[cfg(feature = "event-loop-wakeup")]
         // 记录事件循环线程
         platform::record_event_loop_thread();
 
@@ -124,6 +124,13 @@ impl FlorGui {
 
         loop {
             platform::handler_message();
+            debug!("event loop enter");
+            RUNTIME.execute_update_queue();
+
+
+            platform::dispatch_messages(|| {
+                RUNTIME.execute_update_queue();
+            });
 
             // 处理跨线程窗口创建请求
             #[cfg(feature = "cross-thread-window-creation")]
@@ -136,8 +143,6 @@ impl FlorGui {
                 info!("application exit.");
                 break Ok(());
             }
-
-            RUNTIME.execute_update_queue();
 
             let mut lazy = true;
             let mut re_draw_window_ids = vec![];
