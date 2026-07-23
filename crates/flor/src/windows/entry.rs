@@ -1,6 +1,8 @@
 use crate::view::focus_manager::FocusManager;
 use crate::view::resolver::UnitMetrics;
 use crate::view::ViewId;
+#[cfg(feature = "resize-layout-coalescing")]
+use crate::windows::ResizeLayoutPolicy;
 use arc_swap::ArcSwap;
 use dashmap::mapref::one::{Ref, RefMut};
 use dashmap::DashMap;
@@ -29,6 +31,7 @@ pub struct WindowEntry {
     pub fps: AtomicI32,
     pub show_fps: bool,
     pub layout_dirty: AtomicBool,
+    pub layout_resolver_cache_dirty: AtomicBool,
     pub l_down_view_id: Option<ViewId>,
     pub r_down_view_id: Option<ViewId>,
     pub m_down_view_id: Option<ViewId>,
@@ -36,6 +39,8 @@ pub struct WindowEntry {
     pub current_drag_target: Option<ViewId>,
     pub background_color: Color,
     pub unit: Arc<ArcSwap<UnitMetrics>>,
+    #[cfg(feature = "resize-layout-coalescing")]
+    pub resize_layout_policy: ResizeLayoutPolicy,
     /// tooltip 计时起点：鼠标进入当前 hover 控件时的时间戳
     pub tooltip_hover_start: Option<Instant>,
     /// 已经触发了 tooltip_show 的控件（避免重复触发）
@@ -56,6 +61,7 @@ impl WindowEntry {
         background_color: Color,
         unit: Arc<ArcSwap<UnitMetrics>>,
         tooltip_delay: Duration,
+        #[cfg(feature = "resize-layout-coalescing")] resize_layout_policy: ResizeLayoutPolicy,
     ) -> ViewId {
         let view_id = ViewId::new();
 
@@ -68,6 +74,7 @@ impl WindowEntry {
             fps: AtomicI32::new(-1),
             show_fps,
             layout_dirty: AtomicBool::new(false),
+            layout_resolver_cache_dirty: AtomicBool::new(false),
             l_down_view_id: None,
             r_down_view_id: None,
             m_down_view_id: None,
@@ -75,6 +82,8 @@ impl WindowEntry {
             current_drag_target: None,
             background_color,
             unit,
+            #[cfg(feature = "resize-layout-coalescing")]
+            resize_layout_policy,
             tooltip_hover_start: None,
             tooltip_shown_for: None,
             tooltip_delay,
@@ -106,6 +115,14 @@ impl WindowEntry {
     }
     pub fn clear_layout_dirty(&self) {
         self.layout_dirty.store(false, Ordering::Release);
+    }
+    pub fn mark_layout_resolver_cache_dirty(&self) {
+        self.layout_resolver_cache_dirty
+            .store(true, Ordering::Release);
+    }
+    pub fn take_layout_resolver_cache_dirty(&self) -> bool {
+        self.layout_resolver_cache_dirty
+            .swap(false, Ordering::AcqRel)
     }
 }
 

@@ -7,7 +7,6 @@ mod window_options;
 mod window_view;
 
 pub use {
-    bus::*, bus_dispatch_entry::*, entry::*, window_creation_queue::*, window_options::*,
-    window_view::*,
+    anchored_window::*, bus::*, bus_dispatch_entry::*, entry::*, window_command_queue::*,
     window_creation_queue::*, window_view::*,
 };

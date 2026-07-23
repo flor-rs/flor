@@ -20,6 +20,7 @@ mod refresh_layout_entry;
 mod right_button_double_click_entry;
 mod right_button_down_entry;
 mod right_button_up_entry;
+mod scroll_hit_test_entry;
 mod tooltip_check_entry;
 mod wheel_scroll_lines_changed_entry;
 
@@ -49,8 +50,11 @@ use crate::windows::bus_dispatch_entry::refresh_layout_entry::refresh_layout_ent
 use crate::windows::bus_dispatch_entry::right_button_double_click_entry::right_button_double_click_entry;
 use crate::windows::bus_dispatch_entry::right_button_down_entry::right_button_down_entry;
 use crate::windows::bus_dispatch_entry::right_button_up_entry::right_button_up_entry;
+use crate::windows::bus_dispatch_entry::scroll_hit_test_entry::scroll_hit_test_entry;
 use crate::windows::bus_dispatch_entry::tooltip_check_entry::tooltip_check_entry;
 use crate::windows::bus_dispatch_entry::wheel_scroll_lines_changed_entry::wheel_scroll_lines_changed_entry;
+#[cfg(feature = "resize-layout-coalescing")]
+use crate::windows::ResizeLayoutPolicy;
 use crate::windows::{TryViewId, WindowEntryVisit};
 use flor_base::graphics::RenderContext;
 use flor_base::platform::{HandleResult, InputEvent, KeyCode, KeyState};
@@ -61,7 +65,7 @@ use flor_platform_base::ThemeMode;
 use flor_platform_base::{DragData, DragFormat, DropEffect};
 use platform::WindowId;
 use std::ops::DerefMut;
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// 总线的事件分发入口，给窗口用的
@@ -105,6 +109,9 @@ pub trait WindowBusDispatchEntry {
     // 3. 命中测试 (Hit Testing)
     /// 交互事件的前置条件，确定事件归属
     fn bus_hit_test_entry(self, mouse_pos: MousePosition, key_state: KeyState) -> ViewId;
+
+    /// 滚轮事件专用命中测试，优先返回鼠标所在滚动容器
+    fn bus_scroll_hit_test_entry(self, mouse_pos: MousePosition, key_state: KeyState) -> ViewId;
 
     // 4. 鼠标事件 (Mouse Events)
     fn bus_mouse_move_entry(self, key_state: KeyState, mouse_position: MousePosition);
@@ -204,6 +211,7 @@ pub trait WindowBusDispatchEntry {
     fn request_redraw(&self);
 
     fn update_child_layout_dpi(&self, dpi_x: f32, dpi_y: f32);
+    fn bus_re_size(self, width: u32, height: u32) -> Result<HandleResult, Error>;
     fn clear_layout_resolver_cache(self);
 }
 
@@ -257,6 +265,10 @@ impl WindowBusDispatchEntry for WindowId {
 
     fn bus_hit_test_entry(self, mouse_pos: MousePosition, key_state: KeyState) -> ViewId {
         hit_test_entry(self, mouse_pos, key_state)
+    }
+
+    fn bus_scroll_hit_test_entry(self, mouse_pos: MousePosition, key_state: KeyState) -> ViewId {
+        scroll_hit_test_entry(self, mouse_pos, key_state)
     }
 
     fn bus_mouse_move_entry(self, key_state: KeyState, mouse_position: MousePosition) {
@@ -462,9 +474,41 @@ impl WindowBusDispatchEntry for WindowId {
 
     fn update_child_layout_dpi(&self, dpi_x: f32, dpi_y: f32) {
         if let Some(entry) = self.entry() {
-            entry.unit.load().dpi_x.store(dpi_x, Ordering::Relaxed);
-            entry.unit.load().dpi_y.store(dpi_y, Ordering::Relaxed);
+            let unit = entry.unit.load();
+            entry.unit.store(Arc::new(unit.with_dpi(dpi_x, dpi_y)));
         }
+    }
+
+    fn bus_re_size(self, width: u32, height: u32) -> Result<HandleResult, Error> {
+        if let Some(entry) = self.entry() {
+            let unit = entry.unit.load();
+            entry
+                .unit
+                .store(Arc::new(unit.with_viewport(width as f32, height as f32)));
+        }
+        self.clear_layout_resolver_cache();
+        {
+            let bus = render(self);
+            let Some(render) = bus.as_deref() else {
+                return Ok(HandleResult::Default);
+            };
+            let mut render = render.write();
+            render
+                .update_window_size(width, height)
+                .error_on_err("fail update size");
+        }
+
+        #[cfg(feature = "resize-layout-coalescing")]
+        if self
+            .entry()
+            .map(|entry| entry.resize_layout_policy == ResizeLayoutPolicy::Coalesced)
+            .unwrap_or(false)
+        {
+            return Ok(HandleResult::Handled);
+        }
+
+        self.bus_refresh_layout_entry()?;
+        Ok(HandleResult::Handled)
     }
 
     fn clear_layout_resolver_cache(self) {
@@ -473,15 +517,22 @@ impl WindowBusDispatchEntry for WindowId {
         };
         let mut stack = vec![view_id];
         let child_ids = VIEW_STORAGE.child_ids.read();
+        let states = VIEW_STORAGE.states.read();
         loop {
             let Some(view_id) = stack.pop() else {
                 break;
             };
 
             view_id.clear_layout_resolver_cache();
+            if let Some(state) = states.get(view_id) {
+                state.write().dirty_children = true;
+            }
             if let Some(childs_ids) = child_ids.get(view_id) {
                 stack.extend(childs_ids);
             }
         }
+        drop(states);
+        drop(child_ids);
+        view_id.request_layout();
     }
 }

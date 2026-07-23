@@ -1,6 +1,6 @@
 use crate::view::View;
 use crate::view::VIEW_STORAGE;
-use crate::windows::WindowBusDispatchEntry;
+use crate::windows::bus_dispatch_entry::WindowBusDispatchEntry;
 use flor_base::platform::{KeyState, MousePosition, ScrollAxis};
 use log::{debug, warn};
 use platform::WindowId;
@@ -13,7 +13,7 @@ pub fn wheel_scroll_lines_changed_entry(
     key_state: KeyState,
     mouse_position: MousePosition,
 ) {
-    let view_id = window_id.bus_hit_test_entry(mouse_position, key_state);
+    let view_id = window_id.bus_scroll_hit_test_entry(mouse_position, key_state);
     debug!(
         "[Wheel] hit_test returned: {:?}, mouse_pos: ({}, {})",
         view_id, mouse_position.x, mouse_position.y

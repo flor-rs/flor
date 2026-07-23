@@ -127,10 +127,7 @@ impl ViewStorage {
             }
         }
 
-        // 标记父节点 dirty
-        if let Some(view_state) = self.states.read().get(parent) {
-            view_state.write().dirty_children = true;
-        }
+        self.mark_layout_dirty_upwards(parent);
 
         // 通知父节点
         if let Some(view) = self.views.read().get(parent) {
@@ -157,9 +154,7 @@ impl ViewStorage {
             }
         }
         self.views.write().insert(child_view_id, RwLock::new(child));
-        if let Some(view_state) = VIEW_STORAGE.states.read().get(parent) {
-            view_state.write().dirty_children = true;
-        }
+        self.mark_layout_dirty_upwards(parent);
 
         // 应该是所有工作完成后再通知，以免出现生命周期问题
         if let Some(view) = self.views.read().get(parent) {
@@ -185,13 +180,7 @@ impl ViewStorage {
 
             // 检查是否需要排序
             let needs_sort = if let Some(state) = states.get(view_id) {
-                let mut state = state.write();
-                if state.dirty_children {
-                    state.dirty_children = false;
-                    true
-                } else {
-                    false
-                }
+                state.read().dirty_children
             } else {
                 false
             };
@@ -268,9 +257,7 @@ impl ViewStorage {
                 }
             }
 
-            if let Some(parent_state) = self.states.write().get(parent) {
-                parent_state.write().dirty_children = true;
-            }
+            self.mark_layout_dirty_upwards(parent);
             if let Some(view) = self.views.read().get(parent) {
                 view.write()
                     .on_child_dispose()
@@ -285,6 +272,30 @@ impl ViewStorage {
 
         // 6. 最后移除 ID
         self.view_ids.lock().remove(view_id);
+    }
+
+    pub fn mark_layout_dirty_upwards(&self, view_id: ViewId) {
+        let window_id = self.window_ids.read().get(view_id).copied();
+
+        {
+            let states = self.states.read();
+            let parent_map = self.parent_view_id.read();
+            let mut current = Some(view_id);
+
+            while let Some(current_id) = current {
+                if let Some(state) = states.get(current_id) {
+                    state.write().dirty_children = true;
+                }
+
+                current = parent_map.get(current_id).copied();
+            }
+        }
+
+        if let Some(window_id) = window_id {
+            if let Some(entry) = WINDOW_ENTRY_MAP.get(&window_id) {
+                entry.mark_layout_dirty();
+            }
+        }
     }
 
     pub fn sweep_orphan_views(&self) {

@@ -151,11 +151,16 @@ impl FlorGui {
             for entry in WINDOW_ENTRY_MAP.iter() {
                 let window_id = *entry.key();
                 all_window_ids.push(window_id);
-                if entry.is_layout_dirty() {
+                let layout_dirty = entry.is_layout_dirty();
+                if layout_dirty {
                     re_layout_window_ids.push(window_id);
+                    lazy = false;
                 }
                 if !entry.continuous_rendering {
                     entry.fps.store(-1, Ordering::Release);
+                    if layout_dirty {
+                        re_draw_window_ids.push(window_id);
+                    }
                     continue;
                 } else {
                     entry.fps.store(last_frame_count, Ordering::Release);

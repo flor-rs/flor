@@ -10,7 +10,7 @@
 
 use crate::view::{View, ViewId, VIEW_STORAGE};
 use flor_base::platform::{KeyState, MousePosition};
-use flor_base::types::Transform2D;
+use flor_base::types::{Rect, Transform2D};
 use platform::WindowId;
 use taffy::{Display, Overflow, Point};
 
@@ -76,7 +76,7 @@ fn hit_test_recursive(
     view_id: ViewId,
     mouse_point: (f32, f32),
     key_state: KeyState,
-    parent_clip: Option<ClipRect>,
+    parent_clip: Option<Rect<f32, f32>>,
     views: &slotmap::SecondaryMap<ViewId, parking_lot::RwLock<Box<dyn View + Send + Sync>>>,
     child_ids: &slotmap::SecondaryMap<ViewId, Vec<ViewId>>,
     states: &slotmap::SecondaryMap<ViewId, parking_lot::RwLock<crate::view::ViewState>>,
@@ -124,12 +124,10 @@ fn hit_test_recursive(
             .copied()
             .unwrap_or(Transform2D::IDENTITY);
 
-        let mut clip = ClipRect {
-            left: f32::NEG_INFINITY,
-            top: f32::NEG_INFINITY,
-            right: f32::INFINITY,
-            bottom: f32::INFINITY,
-        };
+        let mut left = f32::NEG_INFINITY;
+        let mut top = f32::NEG_INFINITY;
+        let mut right = f32::INFINITY;
+        let mut bottom = f32::INFINITY;
 
         if style.overflow.x != Overflow::Visible || style.overflow.y != Overflow::Visible {
             // 变换控件边界到窗口坐标系
@@ -137,24 +135,25 @@ fn hit_test_recursive(
                 transform.transform_rect(0.0, 0.0, layout_size.width, layout_size.height);
 
             if style.overflow.x != Overflow::Visible {
-                clip.left = min_x;
-                clip.right = min_x + w;
+                left = min_x;
+                right = min_x + w;
             }
             if style.overflow.y != Overflow::Visible {
-                clip.top = min_y;
-                clip.bottom = min_y + h;
+                top = min_y;
+                bottom = min_y + h;
             }
         }
 
         // 与父级 clip 取交集
-        Some(clip.intersect(parent_clip))
+        let clip = Rect::from_ltrb(left, top, right, bottom);
+        Some(parent_clip.map_or(clip, |parent| clip.clip_intersection(&parent)))
     } else {
         parent_clip
     };
 
     // 7. 如果鼠标不在 clip 区域内（窗口坐标系检查），整个分支都可以跳过
     if let Some(clip) = current_clip {
-        if !clip.contains(mouse_point) {
+        if !clip.contains_point(mouse_point.0, mouse_point.1) {
             return None;
         }
     }
@@ -216,35 +215,4 @@ fn hit_test_recursive(
     }
 
     None
-}
-
-/// 裁剪区域
-#[derive(Clone, Copy, Debug)]
-struct ClipRect {
-    left: f32,
-    top: f32,
-    right: f32,
-    bottom: f32,
-}
-
-impl ClipRect {
-    fn contains(&self, point: (f32, f32)) -> bool {
-        point.0 >= self.left
-            && point.0 <= self.right
-            && point.1 >= self.top
-            && point.1 <= self.bottom
-    }
-
-    /// 与另一个 clip 区域取交集
-    fn intersect(self, other: Option<ClipRect>) -> ClipRect {
-        match other {
-            Some(o) => ClipRect {
-                left: self.left.max(o.left),
-                top: self.top.max(o.top),
-                right: self.right.min(o.right),
-                bottom: self.bottom.min(o.bottom),
-            },
-            None => self,
-        }
-    }
 }

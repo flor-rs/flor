@@ -66,44 +66,17 @@ pub fn event(window_id: WindowId, message: Message) -> Result<HandleResult, Erro
                 .map(|e| e.is_continuous_rendering())
                 .unwrap_or(true)
             {
-                window_id.bus_re_draw_entry()?;
+                if !window_id
+                    .entry()
+                    .map(|e| e.is_layout_dirty())
+                    .unwrap_or(false)
+                {
+                    window_id.bus_re_draw_entry()?;
+                }
             }
             HandleResult::Handled
         }
-        Message::Resize { width, height } => {
-            if let Some(entry) = window_id.entry() {
-                entry
-                    .unit
-                    .load()
-                    .viewport_width
-                    .store(width as f32, Ordering::Relaxed);
-                entry
-                    .unit
-                    .load()
-                    .viewport_height
-                    .store(height as f32, Ordering::Relaxed);
-            }
-            window_id.clear_layout_resolver_cache();
-            window_id.bus_refresh_layout_entry()?;
-            {
-                let bus = render(window_id);
-                let Some(render) = bus.as_deref() else {
-                    return Ok(HandleResult::Default);
-                };
-                let mut render = render.write();
-                render
-                    .update_window_size(width, height)
-                    .error_on_err("fail update size");
-            }
-            if window_id
-                .entry()
-                .map(|e| e.is_continuous_rendering())
-                .unwrap_or(true)
-            {
-                window_id.bus_re_draw_entry().error_on_err("fail draw");
-            }
-            HandleResult::Handled
-        }
+        Message::Resize { width, height } => window_id.bus_re_size(width, height)?,
         Message::ImeStart => {
             window_id.bus_ime_start_entry();
             HandleResult::Handled
@@ -191,7 +164,7 @@ pub fn event(window_id: WindowId, message: Message) -> Result<HandleResult, Erro
             render_lock.write().set_scale_factor(dpi_x, dpi_y)?;
             window_id.update_child_layout_dpi(dpi_x, dpi_y);
             window_id.clear_layout_resolver_cache();
-            window_id.bus_refresh_layout_entry()?;
+            window_id.request_redraw();
             HandleResult::Handled
         }
         Message::WindowDestroy => {

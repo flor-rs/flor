@@ -17,6 +17,13 @@ use platform::WindowId;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(feature = "resize-layout-coalescing")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeLayoutPolicy {
+    Immediate,
+    Coalesced,
+}
+
 pub struct WindowOption {
     pub title: String,
     pub width: u32,
@@ -30,6 +37,8 @@ pub struct WindowOption {
     pub continuous_rendering: bool,
     pub background_color: Color,
     pub tooltip_delay: Duration,
+    #[cfg(feature = "resize-layout-coalescing")]
+    pub resize_layout_policy: ResizeLayoutPolicy,
 }
 
 impl Default for WindowOption {
@@ -44,6 +53,8 @@ impl Default for WindowOption {
             background_color: Color::rgb(255, 255, 255),
             show_fps: false,
             tooltip_delay: Duration::from_millis(500),
+            #[cfg(feature = "resize-layout-coalescing")]
+            resize_layout_policy: ResizeLayoutPolicy::Immediate,
         }
     }
 }
@@ -106,6 +117,18 @@ impl WindowOption {
             w as f32,
             h as f32,
         )));
+        #[cfg(feature = "resize-layout-coalescing")]
+        let view_id = WindowEntry::new(
+            window_id,
+            self.continuous_rendering,
+            self.show_fps,
+            self.background_color,
+            unit.clone(),
+            self.tooltip_delay,
+            self.resize_layout_policy,
+        );
+
+        #[cfg(not(feature = "resize-layout-coalescing"))]
         let view_id = WindowEntry::new(
             window_id,
             self.continuous_rendering,

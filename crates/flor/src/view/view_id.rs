@@ -129,6 +129,10 @@ impl ViewId {
         let _ = self.with_state_mut(|view_state| view_state.layout_style.clear_cache());
     }
 
+    pub fn request_layout(self) {
+        VIEW_STORAGE.mark_layout_dirty_upwards(self);
+    }
+
     #[cfg(feature = "class")]
     pub fn update_class(self, layer_id: LayerId, class_str: String) {
         let mut classes = class_str
@@ -175,9 +179,7 @@ impl ViewId {
             }
         }
 
-        if let Some(window_id) = self.window_id() {
-            window_id.entry().map(|e| e.mark_layout_dirty());
-        }
+        self.request_layout();
         self.request_redraw();
     }
 
@@ -387,8 +389,8 @@ impl ViewId {
     }
 
     pub fn set_z_index(self, z_index: i32) {
-        let mut x = VIEW_STORAGE.view_z_index.write();
-        x.insert(self, z_index);
+        VIEW_STORAGE.view_z_index.write().insert(self, z_index);
+
         if let Some(parent_view_id) = self.parent_view_id() {
             let mut child_ids = VIEW_STORAGE.child_ids.write();
             if let Some(childrens) = child_ids.get_mut(parent_view_id) {
@@ -396,6 +398,8 @@ impl ViewId {
                     childrens.sort_by(|x, d| x.z_index().cmp(&d.z_index()));
                 }
             }
+            drop(child_ids);
+            VIEW_STORAGE.mark_layout_dirty_upwards(parent_view_id);
         }
     }
 

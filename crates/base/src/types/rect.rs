@@ -163,6 +163,20 @@ impl Rect<f32, f32> {
         }
     }
 
+    /// 计算裁剪交集，保留零面积或负尺寸结果
+    ///
+    /// 与 `intersection` 不同，此方法始终返回一个矩形。无交集时会返回负宽或负高的矩形，
+    /// 适合用于裁剪链路中区分“空裁剪区域”和“没有裁剪限制”。
+    #[inline]
+    pub fn clip_intersection(&self, other: &Rect<f32, f32>) -> Rect<f32, f32> {
+        Rect::from_ltrb(
+            self.left().max(other.left()),
+            self.top().max(other.top()),
+            self.right().min(other.right()),
+            self.bottom().min(other.bottom()),
+        )
+    }
+
     /// 计算包含两个矩形的最小矩形（并集）
     #[inline]
     pub fn union(&self, other: &Rect<f32, f32>) -> Rect<f32, f32> {

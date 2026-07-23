@@ -1,7 +1,6 @@
 use crate::signal::create_updater_with_id;
 use crate::view::resolver::LayoutResolver;
 use crate::view::{ViewIdentity, VIEW_STORAGE};
-use crate::windows::WindowEntryVisit;
 
 pub trait LayoutBuilder {
     // 增加 'static 约束，因为闭包需要被 move 进 updater 长期持有
@@ -46,9 +45,7 @@ impl<T: ViewIdentity> LayoutBuilder for T {
                     }
                     view_state.layout_style = new_style;
                 }
-                if let Some(window_id) = view_id.window_id() {
-                    window_id.entry_mut().map(|entry| entry.mark_layout_dirty());
-                }
+                view_id.request_layout();
                 view_id.request_redraw();
             },
         );

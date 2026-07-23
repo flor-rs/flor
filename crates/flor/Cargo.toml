@@ -47,6 +47,7 @@ hi-dpi = ["flor-platform/hi-dpi"]
 event-loop-wakeup = ["flor-platform/event-loop-wakeup"]
 cross-thread-window-creation = ["event-loop-wakeup", "flor-platform/cross-thread-window-creation"]
 cross-thread-window-commands = ["event-loop-wakeup"]
+resize-layout-coalescing = []
 
 [dependencies]
 arc-swap = { workspace = true }

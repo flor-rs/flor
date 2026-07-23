@@ -171,6 +171,15 @@ pub fn draw_entry(window_id: WindowId, render: &mut FlorRenderer) -> Result<(), 
 
                 if let Some(children) = child_map.get(view_id) {
                     for &child_id in children.iter() {
+                        if let Some(ref clip_rect) = child_clip_rect {
+                            if let Some(visual_rect) = visual_rect_cache.get(child_id) {
+                                if !visual_rect.intersects(clip_rect) {
+                                    culled_count += 1;
+                                    continue;
+                                }
+                            }
+                        }
+
                         stack.push(DrawFrame {
                             view_id: child_id,
                             abs_location,

@@ -65,14 +65,14 @@ pub fn refresh_layout_entry(window_id: WindowId) -> Result<(), Error> {
 
     let root_node_id = match (old_node_id, style_update) {
         (Some(node_id), None) => {
-            if !children.is_empty() && children_changed(layout_tree, node_id, &children) {
+            if children_changed(layout_tree, node_id, &children) {
                 layout_tree.set_children(node_id, &children)?;
             }
             node_id
         }
         (Some(node_id), Some(new_style)) => {
             layout_tree.set_style(node_id, new_style)?;
-            if !children.is_empty() && children_changed(layout_tree, node_id, &children) {
+            if children_changed(layout_tree, node_id, &children) {
                 layout_tree.set_children(node_id, &children)?;
             }
             node_id
@@ -90,9 +90,10 @@ pub fn refresh_layout_entry(window_id: WindowId) -> Result<(), Error> {
         }
     };
 
-    if old_node_id != Some(root_node_id) {
+    {
         let mut view_state = view_state_cell.write();
         view_state.node_id = Some(root_node_id);
+        view_state.dirty_children = false;
     }
 
     let client_size = window_id.get_client_size()?;
@@ -159,90 +160,15 @@ pub fn refresh_layout_entry(window_id: WindowId) -> Result<(), Error> {
 
     bus_update_layout_iterative(view_id, layout_tree, (0.0, 0.0))?;
 
-    // 计算累积变换：从根控件遍历，累加 transform 到 accumulated_transform
-    compute_accumulated_transforms(view_id, states.deref());
-
-    // 计算并缓存所有视图的 visual_rect，用于绘制时的快速剔除
-    compute_visual_rects(view_id);
-
     let total_elapsed = start_time.elapsed();
     trace!(
         "refresh_layout_entry completed: total_elapsed={:?}",
         total_elapsed
     );
-    Ok(())
-}
-
-/// 计算累积变换矩阵
-///
-/// accumulated_transform 代表：控件局部坐标(0,0) → 窗口坐标 的完整变换
-///
-/// 变换链（按行向量乘法顺序）：
-/// accumulated = parent_accumulated
-///     * translation(layout.location.x, layout.location.y)  // 平移到当前控件位置
-///     * local_transform                                     // 控件自身变换
-///     * translation(-scroll_x, -scroll_y)                   // scroll 偏移
-fn compute_accumulated_transforms(
-    start_view_id: ViewId,
-    states: &SecondaryMap<ViewId, RwLock<ViewState>>,
-) {
-    let child_ids = VIEW_STORAGE.child_ids.read();
-    let transform_map = VIEW_STORAGE.transform.read();
-    let scroll_map = VIEW_STORAGE.scroll.read();
-    let mut accumulated_map = VIEW_STORAGE.accumulated_transform.write();
-
-    // (view_id, parent_accumulated_transform)
-    // 根节点的父变换是 Identity（或 None）
-    let mut stack = vec![(start_view_id, Transform2D::IDENTITY)];
-
-    while let Some((view_id, parent_accumulated)) = stack.pop() {
-        // 1. 获取当前控件的 layout.location（相对于父控件的位置）
-        let location = states
-            .get(view_id)
-            .map(|s| {
-                let state = s.read();
-                (state.layout.location.x, state.layout.location.y)
-            })
-            .unwrap_or((0.0, 0.0));
-
-        // 2. 获取控件自身的 transform
-        let local_transform = transform_map.get(view_id).copied();
-
-        // 3. 获取 scroll offset
-        let scroll_offset = scroll_map
-            .get(view_id)
-            .map(|s| s.current)
-            .unwrap_or((0.0, 0.0));
-
-        // 4. 计算当前控件的累积变换
-        // 顺序：parent_accumulated * translation(location) * local_transform * translation(-scroll)
-        let mut current_accumulated = parent_accumulated.then_translate(location.0, location.1);
-
-        if let Some(local_tf) = local_transform {
-            current_accumulated = current_accumulated * local_tf;
-        }
-
-        // scroll 只影响子控件，所以要作为传递给子控件的变换的一部分
-        // 但对于当前控件自身的命中测试，不需要 scroll
-        // 所以这里我们存储不含 scroll 的版本，给子控件传递含 scroll 的版本
-
-        // 存储当前控件的累积变换（用于命中测试自身）
-        accumulated_map.insert(view_id, current_accumulated);
-
-        // 5. 计算传递给子控件的累积变换（包含 scroll）
-        let child_parent_accumulated = if scroll_offset.0 != 0.0 || scroll_offset.1 != 0.0 {
-            current_accumulated.then_translate(-scroll_offset.0, -scroll_offset.1)
-        } else {
-            current_accumulated
-        };
-
-        // 6. 处理子控件
-        if let Some(children) = child_ids.get(view_id) {
-            for &child_id in children {
-                stack.push((child_id, child_parent_accumulated));
-            }
-        }
+    if let Some(entry) = window_id.entry() {
+        entry.clear_layout_dirty();
     }
+    Ok(())
 }
 
 enum LayoutStage {
@@ -260,6 +186,23 @@ enum LayoutStage {
 struct LayoutFrame {
     view_id: ViewId,
     stage: LayoutStage,
+}
+
+enum LayoutUpdateStage {
+    Enter {
+        parent_abs_location: (f32, f32),
+        parent_accumulated: Transform2D,
+        parent_exit_index: Option<usize>,
+    },
+    Exit {
+        subtree_rect: Option<Rect<f32, f32>>,
+        parent_exit_index: Option<usize>,
+    },
+}
+
+struct LayoutUpdateFrame {
+    view_id: ViewId,
+    stage: LayoutUpdateStage,
 }
 
 pub fn collect_layout_children(
@@ -307,6 +250,7 @@ pub fn collect_layout_children(
 
                     let view_state = view_state_cell.read();
                     let old_node_id = view_state.node_id;
+                    let dirty_children = view_state.dirty_children;
 
                     // 计算 control_state（按优先级：Disabled > Active > Focus > Hover > Normal）
                     let control_state = match true {
@@ -319,6 +263,14 @@ pub fn collect_layout_children(
 
                     let style = view_state.layout_style.get_data_if_changed(control_state);
                     drop(view_state);
+
+                    if let (Some(node_id), false) = (old_node_id, dirty_children) {
+                        if let Some(new_style) = style {
+                            taffy.set_style(node_id, new_style)?;
+                        }
+                        node_results.push(node_id);
+                        continue;
+                    }
 
                     // 获取当前节点的子节点
                     let children_ids = child_ids_map.get(view_id).cloned().unwrap_or_default();
@@ -384,9 +336,17 @@ fn process_leaf_node(
     taffy: &mut TaffyTree<ViewId>,
 ) -> Result<NodeId, Error> {
     let node_id = match (old_node_id, style) {
-        (Some(node_id), None) => node_id,
+        (Some(node_id), None) => {
+            if taffy.child_count(node_id) != 0 {
+                taffy.set_children(node_id, &[])?;
+            }
+            node_id
+        }
         (Some(node_id), Some(new_style)) => {
             taffy.set_style(node_id, new_style)?;
+            if taffy.child_count(node_id) != 0 {
+                taffy.set_children(node_id, &[])?;
+            }
             node_id
         }
         (None, Some(style)) => taffy.new_leaf_with_context(style, view_id)?,
@@ -397,7 +357,9 @@ fn process_leaf_node(
 
     // 更新 view_state 中的 node_id
     if let Some(view_state_cell) = VIEW_STORAGE.states.read().get(view_id) {
-        view_state_cell.write().node_id = Some(node_id);
+        let mut view_state = view_state_cell.write();
+        view_state.node_id = Some(node_id);
+        view_state.dirty_children = false;
     }
 
     Ok(node_id)
@@ -414,14 +376,14 @@ fn process_parent_node(
 ) -> Result<NodeId, Error> {
     let node_id = match (old_node_id, style) {
         (Some(node_id), None) => {
-            if !children.is_empty() && children_changed(taffy, node_id, children) {
+            if children_changed(taffy, node_id, children) {
                 taffy.set_children(node_id, children)?;
             }
             node_id
         }
         (Some(node_id), Some(new_style)) => {
             taffy.set_style(node_id, new_style)?;
-            if !children.is_empty() && children_changed(taffy, node_id, children) {
+            if children_changed(taffy, node_id, children) {
                 taffy.set_children(node_id, children)?;
             }
             node_id
@@ -440,13 +402,17 @@ fn process_parent_node(
 
     // 更新 view_state 中的 node_id
     if let Some(view_state_cell) = VIEW_STORAGE.states.read().get(view_id) {
-        view_state_cell.write().node_id = Some(node_id);
+        let mut view_state = view_state_cell.write();
+        view_state.node_id = Some(node_id);
+        view_state.dirty_children = false;
     }
 
     Ok(node_id)
 }
 
-/// 非递归更新布局：遍历视图树，更新每个节点的 layout 和 abs_location
+/// 非递归更新布局缓存：一次遍历同步 layout、abs_location、accumulated_transform 和 visual_rect。
+///
+/// visual_rect 缓存的是当前 view 子树的包围盒，用于绘制阶段对子树做快速剔除。
 pub fn bus_update_layout_iterative(
     root_view_id: ViewId,
     taffy: &mut TaffyTree<ViewId>,
@@ -454,74 +420,131 @@ pub fn bus_update_layout_iterative(
 ) -> Result<(), Error> {
     let child_ids_map = VIEW_STORAGE.child_ids.read();
     let states = VIEW_STORAGE.states.read();
+    let views = VIEW_STORAGE.views.read();
+    let transform_map = VIEW_STORAGE.transform.read();
     let mut scroll_map = VIEW_STORAGE.scroll.write();
+    let mut accumulated_map = VIEW_STORAGE.accumulated_transform.write();
+    let mut visual_rect_cache = VIEW_STORAGE.visual_rect.write();
 
-    let mut stack = vec![(root_view_id, initial_abs_location)];
+    let mut stack = vec![LayoutUpdateFrame {
+        view_id: root_view_id,
+        stage: LayoutUpdateStage::Enter {
+            parent_abs_location: initial_abs_location,
+            parent_accumulated: Transform2D::IDENTITY,
+            parent_exit_index: None,
+        },
+    }];
 
-    while let Some((view_id, parent_abs_location)) = stack.pop() {
-        // 更新当前节点的 layout 和 abs_location
-        let current_abs_location = if let Some(state_cell) = states.get(view_id) {
-            let mut state = state_cell.write();
+    while let Some(frame) = stack.pop() {
+        match frame.stage {
+            LayoutUpdateStage::Enter {
+                parent_abs_location,
+                parent_accumulated,
+                parent_exit_index,
+            } => {
+                let view_id = frame.view_id;
+                let mut location = (0.0, 0.0);
+                let mut current_abs_location = parent_abs_location;
+                let mut scroll_offset = (0.0, 0.0);
 
-            if let Some(node_id) = state.node_id {
-                state.layout = *taffy.layout(node_id)?;
+                if let Some(state_cell) = states.get(view_id) {
+                    let mut state = state_cell.write();
 
-                // 如果是可滚动视图，更新 scroll.max
-                let scroll_width = state.layout.scroll_width();
-                let scroll_height = state.layout.scroll_height();
-                if scroll_width > 0.0 || scroll_height > 0.0 {
-                    if let Some(scroll_state) = scroll_map.get_mut(view_id) {
-                        scroll_state.max = (scroll_width, scroll_height);
+                    if let Some(node_id) = state.node_id {
+                        state.layout = *taffy.layout(node_id)?;
+
+                        let scroll_width = state.layout.scroll_width();
+                        let scroll_height = state.layout.scroll_height();
+                        if scroll_width > 0.0 || scroll_height > 0.0 {
+                            if let Some(scroll_state) = scroll_map.get_mut(view_id) {
+                                scroll_state.max = (scroll_width, scroll_height);
+                            }
+                        }
+                    }
+
+                    location = (state.layout.location.x, state.layout.location.y);
+                    current_abs_location = (
+                        parent_abs_location.0 + location.0,
+                        parent_abs_location.1 + location.1,
+                    );
+                    state.abs_location = current_abs_location;
+                }
+
+                if let Some(scroll_state) = scroll_map.get(view_id) {
+                    scroll_offset = scroll_state.current;
+                }
+
+                let mut current_accumulated =
+                    parent_accumulated.then_translate(location.0, location.1);
+                if let Some(local_transform) = transform_map.get(view_id).copied() {
+                    current_accumulated = current_accumulated * local_transform;
+                }
+                accumulated_map.insert(view_id, current_accumulated);
+
+                let own_rect = views.get(view_id).map(|view| {
+                    let (x, y, w, h) = view.read().visual_rect();
+                    Rect::new(x, y, w, h)
+                });
+
+                let exit_index = stack.len();
+                stack.push(LayoutUpdateFrame {
+                    view_id,
+                    stage: LayoutUpdateStage::Exit {
+                        subtree_rect: own_rect,
+                        parent_exit_index,
+                    },
+                });
+
+                let child_parent_accumulated = if scroll_offset.0 != 0.0 || scroll_offset.1 != 0.0 {
+                    current_accumulated.then_translate(-scroll_offset.0, -scroll_offset.1)
+                } else {
+                    current_accumulated
+                };
+
+                if let Some(children) = child_ids_map.get(view_id) {
+                    for &child_id in children {
+                        stack.push(LayoutUpdateFrame {
+                            view_id: child_id,
+                            stage: LayoutUpdateStage::Enter {
+                                parent_abs_location: current_abs_location,
+                                parent_accumulated: child_parent_accumulated,
+                                parent_exit_index: Some(exit_index),
+                            },
+                        });
                     }
                 }
             }
+            LayoutUpdateStage::Exit {
+                subtree_rect,
+                parent_exit_index,
+            } => {
+                let view_id = frame.view_id;
 
-            // 计算绝对位置 = 父级绝对位置 + 自身相对位置
-            let abs_location = (
-                parent_abs_location.0 + state.layout.location.x,
-                parent_abs_location.1 + state.layout.location.y,
-            );
-            state.abs_location = abs_location;
+                if let Some(rect) = subtree_rect {
+                    visual_rect_cache.insert(view_id, rect);
 
-            abs_location
-        } else {
-            parent_abs_location
-        };
-
-        // 将子节点压栈
-        if let Some(children) = child_ids_map.get(view_id) {
-            for &child_id in children {
-                stack.push((child_id, current_abs_location));
+                    if !rect.is_empty() {
+                        if let Some(parent_index) = parent_exit_index {
+                            if let Some(parent_frame) = stack.get_mut(parent_index) {
+                                if let LayoutUpdateStage::Exit {
+                                    subtree_rect: parent_rect,
+                                    ..
+                                } = &mut parent_frame.stage
+                                {
+                                    *parent_rect = Some(match parent_rect {
+                                        Some(parent_rect) if !parent_rect.is_empty() => {
+                                            parent_rect.union(&rect)
+                                        }
+                                        _ => rect,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
     Ok(())
-}
-
-/// 计算并缓存所有视图的 visual_rect
-///
-/// 在布局完成后调用，缓存每个 view 的 visual_rect()
-/// 避免绘制时频繁获取锁和调用虚方法
-pub fn compute_visual_rects(start_view_id: ViewId) {
-    let child_ids = VIEW_STORAGE.child_ids.read();
-    let views = VIEW_STORAGE.views.read();
-    let mut visual_rect_cache = VIEW_STORAGE.visual_rect.write();
-
-    let mut stack = vec![start_view_id];
-
-    while let Some(view_id) = stack.pop() {
-        // 调用 view 的 visual_rect() 方法（允许子类重写）
-        if let Some(view) = views.get(view_id) {
-            let (x, y, w, h) = view.read().visual_rect();
-            visual_rect_cache.insert(view_id, Rect::new(x, y, w, h));
-        }
-
-        // 处理子节点
-        if let Some(children) = child_ids.get(view_id) {
-            for &child_id in children {
-                stack.push(child_id);
-            }
-        }
-    }
 }
