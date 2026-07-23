@@ -2,7 +2,7 @@ use crate::error::Error;
 use crate::log_error::ResultLogExt;
 use crate::signal::{Id, RUNTIME};
 use crate::view::handler::ViewHandler;
-use crate::view::{IntoViewIter, ScrollState, View, ViewBox, ViewId, ViewState};
+use crate::view::{IntoViewIter, ScrollState, View, ViewBox, ViewId, ViewState, WindowDragPolicy};
 use crate::windows::WINDOW_ENTRY_MAP;
 use flor_base::types::{Rect, Transform2D};
 use once_cell::sync::Lazy;
@@ -44,6 +44,7 @@ pub struct ViewStorage {
     pub accumulated_transform: RwLock<SecondaryMap<ViewId, Transform2D>>,
     // 缓存的视觉矩形（布局后计算）
     pub visual_rect: RwLock<SecondaryMap<ViewId, Rect<f32, f32>>>,
+    pub window_drag_policy: RwLock<SecondaryMap<ViewId, WindowDragPolicy>>,
 }
 
 impl ViewStorage {
@@ -66,6 +67,7 @@ impl ViewStorage {
             transform: Default::default(),
             accumulated_transform: Default::default(),
             visual_rect: Default::default(),
+            window_drag_policy: Default::default(),
         }
     }
 

@@ -1,6 +1,7 @@
-use crate::view::VIEW_STORAGE;
+use crate::log_error::ResultLogExt;
+use crate::view::{ViewId, WindowDragPolicy, VIEW_STORAGE};
 use crate::windows::{WindowBusDispatchEntry, WindowEntryVisit};
-use flor_base::platform::{KeyState, MousePosition};
+use flor_base::platform::{KeyState, MousePosition, WindowApi};
 use platform::WindowId;
 
 pub fn button_down_entry(window_id: WindowId, key_state: KeyState, mouse_position: MousePosition) {
@@ -16,11 +17,17 @@ pub fn button_down_entry(window_id: WindowId, key_state: KeyState, mouse_positio
         });
     }
 
-    let view_id = window_id
-        .entry()
-        .map(|v| v.capture_view_id)
-        .flatten()
-        .unwrap_or(window_id.bus_hit_test_entry(mouse_position, key_state));
+    let capture_view_id = window_id.entry().and_then(|v| v.capture_view_id);
+    let view_id =
+        capture_view_id.unwrap_or(window_id.bus_hit_test_entry(mouse_position, key_state));
+
+    if capture_view_id.is_none() && should_drag_window(view_id, mouse_position) {
+        window_id
+            .drag_window()
+            .warn_on_err("failed to start window drag");
+        return;
+    }
+
     if let Some(view) = VIEW_STORAGE.views.read().get(view_id) {
         window_id
             .entry_mut()
@@ -31,4 +38,42 @@ pub fn button_down_entry(window_id: WindowId, key_state: KeyState, mouse_positio
         view.write().call_button_down(key_state, local_pos);
         window_id.request_redraw();
     }
+}
+
+fn should_drag_window(hit_view_id: ViewId, mouse_position: MousePosition) -> bool {
+    let mut current = Some(hit_view_id);
+
+    while let Some(view_id) = current {
+        let policy = VIEW_STORAGE
+            .window_drag_policy
+            .read()
+            .get(view_id)
+            .copied()
+            .or_else(|| {
+                VIEW_STORAGE
+                    .views
+                    .read()
+                    .get(view_id)
+                    .map(|view| view.read().on_window_drag_policy())
+            })
+            .unwrap_or(WindowDragPolicy::Deny);
+
+        match policy {
+            WindowDragPolicy::Deny => return false,
+            WindowDragPolicy::Inherit => {
+                current = view_id.parent_view_id();
+            }
+            WindowDragPolicy::Allow => {
+                let local_position = view_id.window_to_local_position(mouse_position);
+                return VIEW_STORAGE
+                    .views
+                    .read()
+                    .get(view_id)
+                    .map(|view| view.read().on_window_drag_hit_test(local_position))
+                    .unwrap_or(false);
+            }
+        }
+    }
+
+    false
 }

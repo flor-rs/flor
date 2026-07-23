@@ -26,10 +26,11 @@ mod view_id;
 mod view_state;
 mod view_storage;
 mod visual_overflow;
+mod window_drag_policy;
 
 pub use {
     control_state::*, frame_policy::*, handler::*, into_view::*, scroll_state::*, view_id::*,
-    view_state::*, view_storage::*, visual_overflow::*,
+    view_state::*, view_storage::*, visual_overflow::*, window_drag_policy::*,
 };
 
 pub type ViewBox = Box<dyn View + Send + Sync + 'static>;
@@ -167,6 +168,14 @@ pub trait View {
         // 都会返回 true，这符合 Overlay 拦截的预期。
 
         false
+    }
+
+    fn on_window_drag_policy(&self) -> WindowDragPolicy {
+        WindowDragPolicy::Deny
+    }
+
+    fn on_window_drag_hit_test(&self, _mouse_position: MousePosition) -> bool {
+        true
     }
 
     fn on_create(&mut self) -> Result<(), Error> {
