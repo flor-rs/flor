@@ -41,7 +41,7 @@ use crate::log_error::ResultLogExt;
 use crate::min_wait_time::MinWaitTime;
 use crate::proc::WindowsProcHandler;
 use crate::signal::{create_updater, RUNTIME};
-use crate::windows::{WindowBusDispatchEntry, RENDERS, WINDOW_ENTRY_MAP};
+use crate::windows::{flush_window_commands, WindowBusDispatchEntry, RENDERS, WINDOW_ENTRY_MAP};
 
 use log::{debug, info, trace};
 use once_cell::sync::Lazy;
@@ -123,10 +123,10 @@ impl FlorGui {
         let mut last_frame_count = 0;
 
         loop {
-            platform::handler_message();
             debug!("event loop enter");
             RUNTIME.execute_update_queue();
 
+            flush_window_commands();
 
             platform::dispatch_messages(|| {
                 RUNTIME.execute_update_queue();
