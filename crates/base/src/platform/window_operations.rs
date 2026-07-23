@@ -1,5 +1,24 @@
 use crate::platform::WindowMode;
 
+#[derive(Clone, Copy, Debug)]
+pub struct WindowCreateOptions<W> {
+    pub borderless: bool,
+    pub corner_radius: Option<f32>,
+    pub parent: Option<W>,
+    pub position: Option<(i32, i32)>,
+}
+
+impl<W> Default for WindowCreateOptions<W> {
+    fn default() -> Self {
+        Self {
+            borderless: false,
+            corner_radius: None,
+            parent: None,
+            position: None,
+        }
+    }
+}
+
 pub trait WindowApi {
     type Error;
     type Cursor;
@@ -8,6 +27,18 @@ pub trait WindowApi {
     /// title: 窗口标题
     /// width, height: 初始客户区大小 (逻辑像素或物理像素，取决于你的框架约定，通常建议物理像素)
     fn create_window(title: &str, width: u32, height: u32) -> Result<Self, Self::Error>
+    where
+        Self: Sized,
+    {
+        Self::create_window_with_options(title, width, height, WindowCreateOptions::default())
+    }
+
+    fn create_window_with_options(
+        title: &str,
+        width: u32,
+        height: u32,
+        options: WindowCreateOptions<Self>,
+    ) -> Result<Self, Self::Error>
     where
         Self: Sized;
 

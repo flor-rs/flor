@@ -1,8 +1,7 @@
 use crate::error::Error;
-use crate::log_error::ResultLogExt;
 use crate::render::FlorRenderer;
 use crate::view::{ViewId, VIEW_STORAGE};
-use crate::windows::{WindowBusDispatchEntry, WindowEntryVisit, WINDOW_ENTRY_MAP};
+use crate::windows::{TryViewId, WindowBusDispatchEntry, WindowEntryVisit, WINDOW_ENTRY_MAP};
 use crate::FlorGui;
 use dashmap::mapref::one::Ref;
 use dashmap::DashMap;
@@ -12,7 +11,6 @@ use log::trace;
 use once_cell::sync::Lazy;
 use parking_lot::RwLock;
 use platform::WindowId;
-use std::sync::atomic::Ordering;
 
 pub static RENDERS: Lazy<DashMap<WindowId, RwLock<FlorRenderer>>> =
     Lazy::new(|| Default::default());
@@ -59,6 +57,24 @@ pub fn render_from_view_id<'a>(view_id: ViewId) -> Option<Ref<'a, WindowId, RwLo
 ///
 pub fn event(window_id: WindowId, message: Message) -> Result<HandleResult, Error> {
     let handle_result = match message {
+        Message::Focus => {
+            let Some(view_id) = window_id.try_view_id() else {
+                return Ok(HandleResult::Default);
+            };
+            if let Some(view_lock) = VIEW_STORAGE.views.read().get(view_id) {
+                view_lock.write().call_focus(0);
+            }
+            HandleResult::Handled
+        }
+        Message::Blur => {
+            let Some(view_id) = window_id.try_view_id() else {
+                return Ok(HandleResult::Default);
+            };
+            if let Some(view_lock) = VIEW_STORAGE.views.read().get(view_id) {
+                view_lock.write().call_blur(0);
+            }
+            HandleResult::Handled
+        }
         Message::Draw => {
             trace!("Draw begin");
             if !window_id

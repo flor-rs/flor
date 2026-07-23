@@ -1,10 +1,18 @@
 use crate::conversions::encode_wide::encode_wide;
 use crate::cursor::Cursor;
 use crate::window_id::WindowId;
-use flor_base::platform::{CursorHandle, WindowApi, WindowMode, WindowOperations};
+use flor_base::platform::{
+    CursorHandle, WindowApi, WindowCreateOptions, WindowMode, WindowOperations,
+};
 use once_cell::sync::Lazy;
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect, UpdateWindow};
+use parking_lot::RwLock;
+use std::collections::HashMap;
+use windows::Win32::Foundation::{HINSTANCE, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    ClientToScreen, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, InvalidateRect,
+    MonitorFromPoint, MonitorFromWindow, SetWindowRgn, UpdateWindow, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::System::SystemServices::IMAGE_DOS_HEADER;
 use windows::Win32::UI::Input::Ime::{
     ImmAssociateContext, ImmAssociateContextEx, ImmGetContext, ImmReleaseContext,
@@ -17,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_VREDRAW, CW_USEDEFAULT, HMENU, HTCAPTION, IDC_ARROW, SC_MOVE, SHOW_WINDOW_CMD,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE,
     SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, WINDOWPLACEMENT, WINDOW_EX_STYLE,
-    WM_SYSCOMMAND, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+    WM_SYSCOMMAND, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 use windows_core::{Error, PCWSTR};
 
@@ -59,29 +67,156 @@ static CLASS_NAME: Lazy<Vec<u16>> = Lazy::new(|| {
     class_name
 });
 
+static WINDOW_CORNER_RADIUS: Lazy<RwLock<HashMap<isize, f32>>> =
+    Lazy::new(|| RwLock::new(HashMap::new()));
+
+fn set_window_corner_radius(window_id: WindowId, width: u32, height: u32, radius: f32) {
+    let radius = radius.max(0.0).round() as i32;
+    if radius <= 0 {
+        return;
+    }
+
+    unsafe {
+        let region = CreateRoundRectRgn(
+            0,
+            0,
+            width as i32 + 1,
+            height as i32 + 1,
+            radius * 2,
+            radius * 2,
+        );
+        if region.is_invalid() {
+            return;
+        }
+        if SetWindowRgn(window_id.hwnd(), Some(region), true) == 0 {
+            let _ = DeleteObject(region.into());
+        }
+    }
+}
+
+fn remember_window_corner_radius(
+    window_id: WindowId,
+    radius: Option<f32>,
+    width: u32,
+    height: u32,
+) {
+    if let Some(radius) = radius.filter(|radius| *radius > 0.0) {
+        WINDOW_CORNER_RADIUS.write().insert(window_id.0, radius);
+        set_window_corner_radius(window_id, width, height, radius);
+    }
+}
+
+fn update_window_corner_radius(window_id: WindowId, width: u32, height: u32) {
+    if let Some(radius) = WINDOW_CORNER_RADIUS.read().get(&window_id.0).copied() {
+        set_window_corner_radius(window_id, width, height, radius);
+    }
+}
+
+fn forget_window_corner_radius(window_id: WindowId) {
+    WINDOW_CORNER_RADIUS.write().remove(&window_id.0);
+}
+
+fn clamp_position_to_work_area(x: i32, y: i32, width: i32, height: i32, work: RECT) -> (i32, i32) {
+    let work_width = work.right - work.left;
+    let work_height = work.bottom - work.top;
+
+    let x = if width >= work_width {
+        work.left
+    } else {
+        x.clamp(work.left, work.right - width)
+    };
+    let y = if height >= work_height {
+        work.top
+    } else {
+        y.clamp(work.top, work.bottom - height)
+    };
+
+    (x, y)
+}
+
+fn default_popup_position(width: i32, height: i32, parent: Option<WindowId>) -> (i32, i32) {
+    unsafe {
+        let monitor = if let Some(parent) = parent {
+            MonitorFromWindow(parent.hwnd(), MONITOR_DEFAULTTONEAREST)
+        } else {
+            MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTONEAREST)
+        };
+
+        let mut monitor_info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut monitor_info).as_bool() {
+            return (CW_USEDEFAULT, CW_USEDEFAULT);
+        }
+
+        let work = monitor_info.rcWork;
+        let (x, y) = if let Some(parent) = parent {
+            let mut parent_rect = RECT::default();
+            if GetWindowRect(parent.hwnd(), &mut parent_rect).is_ok() {
+                (
+                    parent_rect.left + ((parent_rect.right - parent_rect.left - width) / 2),
+                    parent_rect.top + ((parent_rect.bottom - parent_rect.top - height) / 2),
+                )
+            } else {
+                (
+                    work.left + ((work.right - work.left - width) / 2),
+                    work.top + ((work.bottom - work.top - height) / 2),
+                )
+            }
+        } else {
+            (
+                work.left + ((work.right - work.left - width) / 2),
+                work.top + ((work.bottom - work.top - height) / 2),
+            )
+        };
+
+        clamp_position_to_work_area(x, y, width, height, work)
+    }
+}
+
 impl WindowApi for WindowId {
     type Error = Error;
     type Cursor = Cursor;
 
-    fn create_window(title: &str, width: u32, height: u32) -> Result<Self, Self::Error>
+    fn create_window_with_options(
+        title: &str,
+        width: u32,
+        height: u32,
+        options: WindowCreateOptions<Self>,
+    ) -> Result<Self, Self::Error>
     where
         Self: Sized,
     {
         unsafe {
+            let style = if options.borderless {
+                WS_POPUP
+            } else {
+                WS_OVERLAPPEDWINDOW
+            };
+            let parent = options.parent.map(|id| id.hwnd()).unwrap_or_default();
+            let (x, y) = options.position.unwrap_or_else(|| {
+                if options.borderless || options.parent.is_some() {
+                    default_popup_position(width as i32, height as i32, options.parent)
+                } else {
+                    (CW_USEDEFAULT, CW_USEDEFAULT)
+                }
+            });
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 PCWSTR(CLASS_NAME.as_ptr()),
                 PCWSTR(encode_wide(title).as_ptr()),
-                WS_OVERLAPPEDWINDOW,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
+                style,
+                x,
+                y,
                 width as i32,
                 height as i32,
-                Some(HWND::default()),
+                Some(parent),
                 Some(HMENU::default()),
                 Some(HINSTANCE::default()),
                 None,
             )?;
+            remember_window_corner_radius(hwnd.into(), options.corner_radius, width, height);
             Ok(hwnd.into())
         }
     }
@@ -138,13 +273,8 @@ impl WindowApi for WindowId {
     }
 
     fn get_scale_factor(&self) -> Result<f32, Self::Error> {
-        // unsafe {
-        //     // 获取窗口特定的 DPI (Windows 10 1607+)
-        //     let dpi = GetDpiForWindow(self.hwnd());
-        //     // 标准 DPI 是 96
-        //     Ok(dpi as f32 / 96.0)
-        // }
-        todo!()
+        let (dpi_x, _) = self.get_dpi()?;
+        Ok(dpi_x / 96.0)
     }
 
     fn get_dpi(&self) -> Result<(f32, f32), Self::Error> {
@@ -261,6 +391,7 @@ impl WindowApi for WindowId {
                 height as i32,
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             )?;
+            update_window_corner_radius(*self, width, height);
             Ok(())
         }
     }
@@ -277,6 +408,7 @@ impl WindowApi for WindowId {
                 height as i32,
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             )?;
+            update_window_corner_radius(*self, width, height);
             Ok(())
         }
     }
@@ -292,6 +424,7 @@ impl WindowApi for WindowId {
                 size.1 as i32,
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             )?;
+            update_window_corner_radius(*self, size.0, size.1);
             Ok(())
         }
     }
@@ -416,6 +549,7 @@ impl WindowApi for WindowId {
 
     fn destroy(&self) -> Result<(), Self::Error> {
         unsafe {
+            forget_window_corner_radius(*self);
             DestroyWindow(self.hwnd())?;
             Ok(())
         }

@@ -439,6 +439,19 @@ impl ViewId {
         self.with_state(|state| state.abs_location)
     }
 
+    /// 获取控件左上角的实际窗口坐标。
+    ///
+    /// 与 `abs_location` 不同，这个值来自 `accumulated_transform`，
+    /// 会包含祖先滚动偏移和声明式 transform，适合弹层定位和命中相关逻辑。
+    pub fn window_location(self) -> Result<(f32, f32), Error> {
+        let accumulated_transform = VIEW_STORAGE.accumulated_transform.read();
+        if let Some(transform) = accumulated_transform.get(self) {
+            Ok(transform.transform_point(0.0, 0.0))
+        } else {
+            self.abs_location()
+        }
+    }
+
     pub fn request_redraw(self) {
         self.window_id()
             .map(|window_id| WindowBusDispatchEntry::request_redraw(&window_id));

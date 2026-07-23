@@ -9,7 +9,7 @@ use crate::windows::bus;
 use crate::windows::WindowBusDispatchEntry;
 use crate::windows::WindowEntry;
 use arc_swap::ArcSwap;
-use flor_base::platform::{WindowApi, WindowMode};
+use flor_base::platform::{WindowApi, WindowCreateOptions, WindowMode};
 use flor_base::types::Color;
 use log::trace;
 use parking_lot::RwLock;
@@ -37,6 +37,10 @@ pub struct WindowOption {
     pub continuous_rendering: bool,
     pub background_color: Color,
     pub tooltip_delay: Duration,
+    pub borderless: bool,
+    pub corner_radius: Option<f32>,
+    pub parent_window: Option<WindowId>,
+    pub position: Option<(i32, i32)>,
     #[cfg(feature = "resize-layout-coalescing")]
     pub resize_layout_policy: ResizeLayoutPolicy,
 }
@@ -53,6 +57,10 @@ impl Default for WindowOption {
             background_color: Color::rgb(255, 255, 255),
             show_fps: false,
             tooltip_delay: Duration::from_millis(500),
+            borderless: false,
+            corner_radius: None,
+            parent_window: None,
+            position: None,
             #[cfg(feature = "resize-layout-coalescing")]
             resize_layout_policy: ResizeLayoutPolicy::Immediate,
         }
@@ -97,7 +105,17 @@ impl WindowOption {
         self,
         view_fn: Box<dyn Fn(WindowId) -> Vec<Box<dyn View + Send + Sync + 'static>>>,
     ) -> Result<WindowId, Error> {
-        let window_id = WindowId::create_window(&self.title, self.width, self.height)?;
+        let window_id = WindowId::create_window_with_options(
+            &self.title,
+            self.width,
+            self.height,
+            WindowCreateOptions {
+                borderless: self.borderless,
+                corner_radius: self.corner_radius,
+                parent: self.parent_window,
+                position: self.position,
+            },
+        )?;
 
         window_id.set_size((self.width, self.height))?;
 

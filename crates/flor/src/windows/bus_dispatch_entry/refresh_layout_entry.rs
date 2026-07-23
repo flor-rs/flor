@@ -4,6 +4,7 @@ use crate::view::ViewId;
 use crate::view::ViewState;
 use crate::view::VIEW_STORAGE;
 use crate::windows::bus::render;
+use crate::windows::update_anchored_windows;
 use crate::windows::WindowEntryVisit;
 use flor_base::platform::WindowApi;
 use flor_base::types::{Rect, Transform2D};
@@ -168,6 +169,7 @@ pub fn refresh_layout_entry(window_id: WindowId) -> Result<(), Error> {
     if let Some(entry) = window_id.entry() {
         entry.clear_layout_dirty();
     }
+    update_anchored_windows(window_id);
     Ok(())
 }
 

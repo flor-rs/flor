@@ -119,6 +119,8 @@ pub(crate) unsafe extern "system" fn window_proc(
             proc().window_proc(hwnd.into(), Message::DpiChange { dpi_x, dpi_y })
         }
         WM_SETCURSOR => proc().window_proc(hwnd.into(), Message::Cursor),
+        WM_SETFOCUS => proc().window_proc(hwnd.into(), Message::Focus),
+        WM_KILLFOCUS => proc().window_proc(hwnd.into(), Message::Blur),
         WM_LBUTTONDBLCLK => proc().window_proc(
             hwnd.into(),
             Message::LButtonDoubleClick {
