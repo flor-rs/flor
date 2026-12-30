@@ -14,6 +14,8 @@ pub enum TinySkiaError {
     ImageDecodeError,
     #[error("invalid image format")]
     ImageInvalidFormat,
+    #[error("invalid font data or font collection index")]
+    InvalidFont,
     #[error("blur error")]
     BlurError(#[from] BlurError),
 }

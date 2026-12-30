@@ -10,9 +10,9 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-text-layout = ["dep:cosmic-text"]
-platform = ["rustc-hash", "once_cell", "log"]
-graphics = ["parking_lot"]
+parley-text = ["graphics", "dep:parley", "dep:swash"]
+platform = ["rustc-hash", "dep:once_cell", "log"]
+graphics = ["dep:parking_lot"]
 
 # graphics's features
 svg = ["graphics"]
@@ -34,13 +34,15 @@ gpu-render-backend = []
 no-check-backend = []
 
 [dependencies]
-cosmic-text = { workspace = true, optional = true }
 rustc-hash = { workspace = true, optional = true }
 once_cell = { workspace = true, optional = true }
 log = { workspace = true, optional = true }
 
 thiserror = { workspace = true }
 parking_lot = { workspace = true, optional = true }
+parlance = { workspace = true }
+parley = { workspace = true, optional = true }
+swash = { workspace = true, optional = true }
 
 [lints]
 workspace = true

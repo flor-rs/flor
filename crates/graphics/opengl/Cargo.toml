@@ -18,7 +18,8 @@ svg = ["flor-base/svg", "dep:usvg", "dep:resvg"]
 memory-font = ["flor-base/memory-font"]
 
 [dependencies]
-cosmic-text = { workspace = true }
+swash = { workspace = true }
+parley = { workspace = true }
 glow = "0.17.0"
 usvg = { workspace = true, optional = true }
 resvg = { workspace = true, optional = true }
@@ -26,8 +27,10 @@ lyon_tessellation = "1.0.16"
 log = { workspace = true }
 image = { workspace = true }
 parking_lot = { workspace = true }
+rustc-hash = { workspace = true }
 thiserror = { workspace = true }
-flor-base = { workspace = true, features = ["graphics", "text-layout"] }
+flor-base = { workspace = true, features = ["parley-text", "opengl"] }
+lru = { workspace = true }
 windows = { workspace = true, features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_OpenGL",

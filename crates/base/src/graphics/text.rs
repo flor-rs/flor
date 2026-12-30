@@ -1,56 +1,13 @@
 use crate::types::Rect;
 
-#[cfg(feature = "text-layout")]
-mod handle;
-#[cfg(feature = "text-layout")]
-pub use handle::*;
-
-#[cfg(feature = "text-layout")]
+mod font;
 mod layout;
-#[cfg(feature = "text-layout")]
-pub use layout::*;
+mod text_format;
 
-/// 对应 CSS font-weight
-/// 数值参考: https://developer.mozilla.org/en-US/docs/Web/CSS/font-weight
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FontWeight {
-    Thin,       // 100
-    ExtraLight, // 200
-    Light,      // 300
-    #[default]
-    Normal, // 400 (Regular)
-    Medium,     // 500
-    SemiBold,   // 600
-    Bold,       // 700
-    ExtraBold,  // 800
-    Black,      // 900
-    ExtraBlack, // 950
-}
+pub use {font::*, layout::*, text_format::*};
 
-/// 对应 CSS font-style
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FontStyle {
-    #[default]
-    Normal,
-    Oblique,
-    Italic,
-}
-
-/// 对应 CSS font-stretch
-/// 用于支持压缩或扩展字体的字形
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FontStretch {
-    UltraCondensed,
-    ExtraCondensed,
-    Condensed,
-    SemiCondensed,
-    #[default]
-    Normal,
-    SemiExpanded,
-    Expanded,
-    ExtraExpanded,
-    UltraExpanded,
-}
+#[cfg(feature = "parley-text")]
+pub mod parley;
 
 /// 对应 CSS text-align (水平方向)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -102,7 +59,7 @@ pub struct HitTestResult {
     pub line_offset: usize,
     /// 命中位置是否位于字符的后半部分
     /// 对于 D2D：对应 isTrailingHit
-    /// 对于 cosmic-text：对应 Affinity::After
+    /// 对于 parley：对应 Affinity::After
     pub is_trailing: bool,
     /// 命中的字符在 UI 坐标系中的包围盒
     pub bounds: Option<Rect<f32>>,

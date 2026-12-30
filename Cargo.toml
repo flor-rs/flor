@@ -24,12 +24,13 @@ repository = ""
 arc-swap = "1.9"
 atomic_float = "1.1.0"
 flor = { version = "0.1.0", path = "crates/flor" }
-cosmic-text = "0.19.0"
+swash = "0.2.10"
 flor-base = { version = "0.1.0", path = "crates/base" }
 flor-graphics-opengl = { version = "0.1.0", path = "crates/graphics/opengl" }
 flor-graphics-direct2d = { version = "0.1.0", path = "crates/graphics/direct2d" }
 flor-graphics-tiny-skia = { version = "0.1.0", path = "crates/graphics/tiny-skia" }
 flor-macros = { version = "0.1.0", path = "crates/macros" }
+foldhash = "0.2"
 dashmap = "*"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp", "bmp", "ico"] }
 log = "0.4"
@@ -55,9 +56,11 @@ lru = "0.18.0"
 tiny-skia = "0.12"
 arboard = "3.6"
 slotmap = "1"
-small-map = "0.1.5"
+small-map = "0.2.0"
 usvg = { version = "0.47.0" }
 resvg = { version = "0.47.0" }
+parley = { version = "0.11.1", features = ["complex-scripts"] }
+parlance = "0.1.0"
 
 [workspace.lints.rust]
 #missing_docs = "warn"

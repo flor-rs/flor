@@ -1,9 +1,7 @@
 use crate::encode::encode_unicode;
 use crate::error::D2DError;
-use crate::handle::{D2DBrushHandle, D2DImageHandle, D2DSurfaceId, D2DTextFormatHandle};
 use crate::render_factory::RenderFactory;
 use crate::renderer::clip_type::ClipType;
-use crate::text_layout::D2DTextLayout;
 use crate::to_d2d::{AsD2dColor, IntoD2DTransform};
 use flor_base::graphics::{
     Error, Gradient, ImageDrawOptions, LayoutText, Path, PathCommand, PathDrawOptions, Render,
@@ -16,7 +14,9 @@ use std::fmt::{Debug, Formatter};
 use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use std::{fmt, slice};
-use windows::core::{w, Interface, PCWSTR};
+#[cfg(feature = "svg")]
+use windows::core::w;
+use windows::core::Interface;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_BEZIER_SEGMENT, D2D1_BORDER_MODE, D2D1_BORDER_MODE_HARD, D2D1_COLOR_F,
@@ -28,8 +28,8 @@ use windows::Win32::Graphics::Direct2D::{
     CLSID_D2D1Crop, CLSID_D2D1GaussianBlur, CLSID_D2D1Shadow, ID2D1Bitmap1, ID2D1Brush,
     ID2D1CommandList, ID2D1DeviceContext, ID2D1DeviceContext5, ID2D1Effect, ID2D1Geometry,
     ID2D1HwndRenderTarget, ID2D1Image, ID2D1ImageBrush, ID2D1Layer, ID2D1PathGeometry1,
-    ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_TARGET,
-    D2D1_BITMAP_PROPERTIES1, D2D1_BRUSH_PROPERTIES, D2D1_BUFFER_PRECISION_8BPC_UNORM,
+    ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_BUFFER_PRECISION_8BPC_UNORM,
     D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED, D2D1_COLOR_SPACE_SRGB,
     D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, D2D1_CROP_PROP_RECT, D2D1_DRAW_TEXT_OPTIONS_NONE,
     D2D1_EXTEND_MODE_CLAMP, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE,
@@ -40,19 +40,17 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
     D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION, D2D1_SHADOW_PROP_COLOR,
 };
-use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_LEADING,
-};
+use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows_numerics::{Matrix3x2, Vector2};
 
 #[cfg(feature = "svg")]
-use crate::handle::{D2DSvgHandle, SvgShadowCache};
+use crate::renderer::types::{D2DSvg, D2DSvgShadow};
 #[cfg(feature = "svg")]
 use flor_base::graphics::SvgDrawOptions;
+use rustc_hash::{FxBuildHasher, FxHasher};
 #[cfg(feature = "svg")]
 use std::ffi::c_void;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 #[cfg(feature = "svg")]
 use windows::{
     Win32::Foundation::HGLOBAL,
@@ -64,17 +62,11 @@ use windows::{
     Win32::System::Com::STREAM_SEEK_SET,
 };
 
-#[cfg(feature = "memory-font")]
-use crate::memory_font::{get_family_name_from_face, MemoryFontFileLoader};
-#[cfg(feature = "memory-font")]
-use windows::Win32::Graphics::DirectWrite::{
-    IDWriteFactory5, IDWriteFontFileLoader, DWRITE_FONT_FACE_TYPE_UNKNOWN,
-    DWRITE_FONT_SIMULATIONS_NONE,
-};
-
 mod clip_type;
 mod config;
+pub mod types;
 
+use crate::types::{D2DBrush, D2DFont, D2DImage, D2DSurfaceId, D2DTextFormat, D2DTextLayout};
 pub use config::*;
 
 pub struct D2DRenderer {
@@ -88,7 +80,7 @@ pub struct D2DRenderer {
     pub cached_crop_effect: Option<ID2D1Effect>, // 缓存 Crop, 避免模糊时采样到脏数据
     pub cached_blur_bitmap: Option<ID2D1Bitmap1>, // 缓存用于截屏的 Bitmap (Scratch Bitmap)
     pub last_blur_radius: f32,                   // 缓存上次使用的半径
-    pub lur: LruCache<u64, ID2D1CommandList>,
+    pub lur: LruCache<u64, ID2D1CommandList, FxBuildHasher>,
     pub layer_pool: Vec<ID2D1Layer>,
     pub clip_stack: Vec<ClipType>,
     pub transform_stack: Vec<Matrix3x2>,
@@ -160,13 +152,14 @@ impl Render for D2DRenderer {
 
 impl RenderContext for D2DRenderer {
     type Error = D2DError;
-    type ImageHandle = D2DImageHandle;
+    type Image = D2DImage;
     type SurfaceId = D2DSurfaceId;
-    type BrushHandle = D2DBrushHandle;
+    type Brush = D2DBrush;
     #[cfg(feature = "svg")]
-    type SvgHandle = D2DSvgHandle;
-    type TextFormatHandle = D2DTextFormatHandle;
-    type LayoutText = D2DTextLayout;
+    type Svg = D2DSvg;
+    type Font = D2DFont;
+    type TextFormat = D2DTextFormat;
+    type LayoutText<'a> = D2DTextLayout;
 
     fn begin(&mut self) -> Result<(), Self::Error> {
         unsafe {
@@ -274,8 +267,8 @@ impl RenderContext for D2DRenderer {
     }
 
     // 在你的 impl 中：
-    fn create_image_from_bytes(&mut self, bytes: &[u8]) -> Result<Self::ImageHandle, Self::Error> {
-        Ok(D2DImageHandle::from_bytes(
+    fn create_image_from_bytes(&mut self, bytes: &[u8]) -> Result<Self::Image, Self::Error> {
+        Ok(D2DImage::from_bytes(
             bytes,
             &self.current_render,
             RenderFactory::get(),
@@ -284,12 +277,12 @@ impl RenderContext for D2DRenderer {
 
     fn create_image_from_raw_bytes(
         &mut self,
-        raw_bytes: &Vec<Vec<u8>>,
+        raw_bytes: &[Vec<u8>],
         width: u32,
         height: u32,
         delays: Vec<u16>,
-    ) -> Result<Self::ImageHandle, Self::Error> {
-        Ok(D2DImageHandle::from_raw_bytes(
+    ) -> Result<Self::Image, Self::Error> {
+        Ok(D2DImage::from_raw_bytes(
             raw_bytes,
             width,
             height,
@@ -299,7 +292,7 @@ impl RenderContext for D2DRenderer {
     }
 
     #[cfg(feature = "svg")]
-    fn create_svg(&mut self, bytes: &[u8]) -> Result<Self::SvgHandle, Self::Error> {
+    fn create_svg(&mut self, bytes: &[u8]) -> Result<Self::Svg, Self::Error> {
         unsafe {
             if bytes.is_empty() {
                 return Err(
@@ -356,130 +349,21 @@ impl RenderContext for D2DRenderer {
                 svg_document.SetViewportSize(real_size)?;
             }
 
-            Ok(D2DSvgHandle::new(svg_document))
+            Ok(D2DSvg::new(svg_document))
         }
     }
 
-    fn create_text_format(
-        &mut self,
-        font_family_name: &str,
-    ) -> Result<Self::TextFormatHandle, Self::Error> {
-        let text_format = unsafe {
-            let text_format = RenderFactory::get().write_factory.CreateTextFormat(
-                PCWSTR::from_raw(encode_unicode(font_family_name).as_ptr()),
-                None,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                16.0,
-                w!(""),
-            )?;
-            text_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            text_format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
-            text_format
-        };
-        Ok(D2DTextFormatHandle::new(text_format, font_family_name))
-    }
-
-    #[cfg(feature = "memory-font")]
-    fn create_text_format_from_bytes(
-        &mut self,
-        font_data: &[u8],
-        ttc_index: u32,
-    ) -> Result<Self::TextFormatHandle, Self::Error> {
+    fn create_solid_color_brush(&mut self, color: Color) -> Result<Self::Brush, Self::Error> {
         unsafe {
-            let factory = &RenderFactory::get().write_factory;
-
-            // 1. Loader 准备
-            let loader_impl = MemoryFontFileLoader {
-                data: font_data.to_vec(),
-            };
-            let loader_interface: IDWriteFontFileLoader = loader_impl.into();
-            factory.RegisterFontFileLoader(&loader_interface)?;
-            // 2. 创建 FontFile
-            let dummy_key = 0u32;
-            let font_file = factory.CreateCustomFontFileReference(
-                &dummy_key as *const _ as *const _,
-                4,
-                &loader_interface,
-            )?;
-
-            // 3. 构建 Collection (Win10+ 必须步骤，否则 CreateTextFormat 找不到字体)
-            // 需要 cast 到 Factory5
-            let factory5: IDWriteFactory5 = factory.cast()?;
-            let font_set_builder = factory5.CreateFontSetBuilder()?;
-            font_set_builder.AddFontFile(&font_file)?;
-            let font_set = font_set_builder.CreateFontSet()?;
-            let font_collection = factory5.CreateFontCollectionFromFontSet(&font_set)?;
-
-            // 4. 创建 Face 并解析名称
-            // 因为 IDWriteFontFace 没有 GetFontFamily，我们需要手动解析 'name' 表
-            let font_face = factory.CreateFontFace(
-                DWRITE_FONT_FACE_TYPE_UNKNOWN,
-                &[Some(font_file)], // 传递切片
-                ttc_index,
-                DWRITE_FONT_SIMULATIONS_NONE,
-            )?;
-
-            // 调用上面的辅助函数获取名称
-            let family_name_string = get_family_name_from_face(&font_face)?;
-
-            // 转换为 HSTRING / PCWSTR
-            let family_name_hstring = HSTRING::from(&family_name_string);
-
-            // 5. 创建 Format
-            let text_format = factory.CreateTextFormat(
-                PCWSTR(family_name_hstring.as_ptr()),
-                &font_collection,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                16.0,
-                w!("zh-cn"),
-            )?;
-            factory.UnregisterFontFileLoader(&loader_interface)?;
-            Ok(D2DTextFormatHandle::new(text_format, family_name_string))
-        }
-    }
-
-    fn create_text_layout(
-        &self,
-        text: String,
-        bounds: Rect<f32>,
-        default_text_format: Self::TextFormatHandle,
-    ) -> Result<Self::LayoutText, Self::Error> {
-        Ok(D2DTextLayout::create_text_layout(
-            text,
-            bounds,
-            default_text_format,
-        ))
-    }
-
-    fn create_solid_color_brush(
-        &mut self,
-        color: Color,
-        opacity: Option<f32>,
-    ) -> Result<Self::BrushHandle, Self::Error> {
-        unsafe {
-            let props = opacity.map(|op| D2D1_BRUSH_PROPERTIES {
-                opacity: op,
-                transform: Default::default(),
-            });
-
-            let props = props.as_ref().map(|p| p as *const D2D1_BRUSH_PROPERTIES);
-
             let brush = self
                 .current_render
-                .CreateSolidColorBrush(&color.as_d2d_color(), props)?;
+                .CreateSolidColorBrush(&color.as_d2d_color(), None)?;
 
-            Ok(D2DBrushHandle::new(brush.cast::<ID2D1Brush>()?))
+            Ok(D2DBrush::new(brush.cast::<ID2D1Brush>()?))
         }
     }
 
-    fn create_gradient_brush(
-        &mut self,
-        gradient: &Gradient,
-    ) -> Result<Self::BrushHandle, Self::Error> {
+    fn create_gradient_brush(&mut self, gradient: &Gradient) -> Result<Self::Brush, Self::Error> {
         unsafe {
             let brush: ID2D1Brush = match &gradient {
                 Gradient::Linear { start, end, colors } => {
@@ -557,13 +441,13 @@ impl RenderContext for D2DRenderer {
                 }
             };
 
-            Ok(D2DBrushHandle::new(brush))
+            Ok(D2DBrush::new(brush))
         }
     }
 
-    fn draw_image(
+    fn draw_image_ex(
         &mut self,
-        handle: &Self::ImageHandle,
+        handle: &Self::Image,
         x: f32,
         y: f32,
         width: Option<f32>,
@@ -807,9 +691,9 @@ impl RenderContext for D2DRenderer {
     }
 
     #[cfg(feature = "svg")]
-    fn draw_svg(
+    fn draw_svg_ex(
         &mut self,
-        handle: &Self::SvgHandle,
+        handle: &Self::Svg,
         x: f32,
         y: f32,
         width: Option<f32>,
@@ -924,7 +808,7 @@ impl RenderContext for D2DRenderer {
                         let shadow_effect = self.current_render.CreateEffect(&CLSID_D2D1Shadow)?;
                         shadow_effect.SetInput(0, &command_list, true);
 
-                        *cache_access = Some(SvgShadowCache {
+                        *cache_access = Some(D2DSvgShadow {
                             command_list,
                             shadow_effect,
                             last_blur_radius: -1.0,
@@ -995,7 +879,7 @@ impl RenderContext for D2DRenderer {
         }
     }
 
-    fn draw_surface(
+    fn draw_surface_ex(
         &mut self,
         handle: &Self::SurfaceId,
         x: f32,
@@ -1182,19 +1066,20 @@ impl RenderContext for D2DRenderer {
         Ok(())
     }
 
-    fn draw_text(
+    fn draw_text_ex(
         &mut self,
         text: &str,
-        text_format: &Self::TextFormatHandle,
+        font: &Self::Font,
+        text_format: &Self::TextFormat,
         left: f32,
         top: f32,
         width: f32,
         height: f32,
-        default_brush: &Self::BrushHandle,
+        default_brush: &Self::Brush,
         options: Option<&TextDrawOptions>,
     ) -> Result<(), Self::Error> {
-        // 1. 创建文本布局（会自动确保 format 是最新的）
-        let text_layout = self.create_text_layout(
+        // 1. 创建文本布局（关联构造 + 注入，不经过 renderer 的 create_* 入口）
+        let mut text_layout = <D2DTextLayout as LayoutText>::create_text_layout(
             text.to_string(),
             Rect {
                 x: left,
@@ -1202,17 +1087,18 @@ impl RenderContext for D2DRenderer {
                 w: width,
                 h: height,
             },
-            text_format.clone(),
-        )?;
+        );
+        text_layout.set_font(font);
+        text_layout.set_default_text_format(text_format.clone());
 
         // 2. 绘制文本布局
-        self.draw_layout_text(&text_layout, default_brush, options)
+        self.draw_layout_text_ex(&text_layout, default_brush, options)
     }
 
-    fn draw_layout_text(
+    fn draw_layout_text_ex<'a>(
         &mut self,
-        layout_text: &Self::LayoutText,
-        default_brush: &Self::BrushHandle,
+        layout_text: &Self::LayoutText<'a>,
+        default_brush: &Self::Brush,
         options: Option<&TextDrawOptions>,
     ) -> Result<(), Self::Error> {
         // 1. 获取 DirectWrite 布局对象（会自动确保 format 是最新的）
@@ -1222,7 +1108,7 @@ impl RenderContext for D2DRenderer {
 
         unsafe {
             // 3. 获取资源
-            let d2d_format = layout_text.default_text_format().raw();
+            let d2d_format = layout_text.default_dwrite_format()?;
             let main_brush = default_brush.raw();
 
             // 4. 处理 矩阵变换 (Transform)
@@ -1374,10 +1260,10 @@ impl RenderContext for D2DRenderer {
     // ---------------------------------------------------------
     // 3. draw_path: 绘制路径描边
     // ---------------------------------------------------------
-    fn draw_path(
+    fn draw_path_ex(
         &mut self,
         path: &Path,
-        brush: &Self::BrushHandle,
+        brush: &Self::Brush,
         stroke_width: f32,
         options: Option<&PathDrawOptions>,
     ) -> Result<(), Self::Error> {
@@ -1522,10 +1408,10 @@ impl RenderContext for D2DRenderer {
     // ---------------------------------------------------------
     // 4. fill_path: 填充路径
     // ---------------------------------------------------------
-    fn fill_path(
+    fn fill_path_ex(
         &mut self,
         path: &Path,
-        brush: &Self::BrushHandle,
+        brush: &Self::Brush,
         options: Option<&PathDrawOptions>,
     ) -> Result<(), Self::Error> {
         unsafe {
@@ -1661,14 +1547,14 @@ impl RenderContext for D2DRenderer {
     // ---------------------------------------------------------
     // 1. draw_quad: 绘制矩形边框 (描边)
     // ---------------------------------------------------------
-    fn draw_quad(
+    fn draw_quad_ex(
         &mut self,
         left: f32,
         top: f32,
         width: f32,
         height: f32,
         border_width: f32,
-        brush: &Self::BrushHandle,
+        brush: &Self::Brush,
         options: Option<&PathDrawOptions>,
     ) -> Result<(), Self::Error> {
         // 1. 获取资源
@@ -1828,13 +1714,13 @@ impl RenderContext for D2DRenderer {
     // ---------------------------------------------------------
     // 2. fill_quad: 填充矩形 (带圆角支持)
     // ---------------------------------------------------------
-    fn fill_quad(
+    fn fill_quad_ex(
         &mut self,
         left: f32,
         top: f32,
         width: f32,
         height: f32,
-        brush: &Self::BrushHandle,
+        brush: &Self::Brush,
         corner_radius: Option<f32>,
         options: Option<&PathDrawOptions>,
     ) -> Result<(), Self::Error> {
@@ -1875,6 +1761,22 @@ impl RenderContext for D2DRenderer {
             };
 
             self.current_render.SetTransform(&final_transform);
+
+            // 轴对齐的纯矩形填充切成 ALIASED 模式。
+            // PER_PRIMITIVE 下浮点边界会产生半透明的抗锯齿边；相邻矩形（典型是
+            // 多行选区的逐行高亮）共享同一条边界时，两层部分覆盖叠加仍达不到
+            // 100%，于是行间留下一条浅色细缝。ALIASED 用像素中心判定覆盖，
+            // 共享边界的两个矩形恰好不重叠也不留缝，与 tiny-skia 的 fill_rect
+            // 和 opengl 的三角形光栅化行为一致。
+            let axis_aligned = final_transform.M11 == 1.0
+                && final_transform.M12 == 0.0
+                && final_transform.M21 == 0.0
+                && final_transform.M22 == 1.0;
+            let use_aliased = !is_rounded && axis_aligned;
+            if use_aliased {
+                self.current_render
+                    .SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            }
 
             // 3. 阴影处理
             if let Some(opts) = options {
@@ -2012,6 +1914,10 @@ impl RenderContext for D2DRenderer {
             }
 
             // 5. 恢复
+            if use_aliased {
+                self.current_render
+                    .SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            }
             self.current_render.SetTransform(&old_transform);
         }
 
@@ -3010,7 +2916,7 @@ fn get_svg_size(doc: &ID2D1SvgDocument) -> Result<(f32, f32), D2DError> {
 
 // 计算 Quad 形状的 Hash (不包含位置信息 left/top)
 fn compute_quad_hash(width: f32, height: f32, radius: f32) -> u64 {
-    let mut s = DefaultHasher::new();
+    let mut s = FxHasher::default();
     // 乘 100 转整以保留精度，同时作为 Key
     ((width * 100.0) as i32).hash(&mut s);
     ((height * 100.0) as i32).hash(&mut s);
@@ -3022,7 +2928,7 @@ fn compute_quad_hash(width: f32, height: f32, radius: f32) -> u64 {
 
 // 放在 impl 外面或 util 模块
 fn compute_stroke_rect_hash(width: f32, height: f32, border_width: f32) -> u64 {
-    let mut s = DefaultHasher::new();
+    let mut s = FxHasher::default();
     ((width * 100.0) as i32).hash(&mut s);
     ((height * 100.0) as i32).hash(&mut s);
     ((border_width * 100.0) as i32).hash(&mut s);
@@ -3034,7 +2940,7 @@ fn compute_stroke_rect_hash(width: f32, height: f32, border_width: f32) -> u64 {
 // 计算 Path 的 Hash Key
 // 区分 Fill 和 Draw (描边)，因为描边还受 stroke_width 影响
 fn compute_path_cache_key(path: &Path, stroke_width: f32, is_stroke: bool) -> u64 {
-    let mut s = DefaultHasher::new();
+    let mut s = FxHasher::default();
     path.hash(&mut s); // 假设 Path 实现了 Hash
     if is_stroke {
         ((stroke_width * 100.0) as i32).hash(&mut s);

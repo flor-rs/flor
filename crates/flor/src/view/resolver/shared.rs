@@ -507,15 +507,15 @@ pub fn parse_rounded(class: &str) -> Option<f32> {
 /// - `font-black` -> Black (900)
 pub fn parse_font_weight(name: &str) -> Option<FontWeight> {
     match name {
-        "thin" => Some(FontWeight::Thin),
-        "extralight" => Some(FontWeight::ExtraLight),
-        "light" => Some(FontWeight::Light),
-        "normal" => Some(FontWeight::Normal),
-        "medium" => Some(FontWeight::Medium),
-        "semibold" => Some(FontWeight::SemiBold),
-        "bold" => Some(FontWeight::Bold),
-        "extrabold" => Some(FontWeight::ExtraBold),
-        "black" => Some(FontWeight::Black),
+        "thin" => Some(FontWeight::THIN),
+        "extralight" => Some(FontWeight::EXTRA_LIGHT),
+        "light" => Some(FontWeight::LIGHT),
+        "normal" => Some(FontWeight::NORMAL),
+        "medium" => Some(FontWeight::MEDIUM),
+        "semibold" => Some(FontWeight::SEMI_BOLD),
+        "bold" => Some(FontWeight::BOLD),
+        "extrabold" => Some(FontWeight::EXTRA_BOLD),
+        "black" => Some(FontWeight::BLACK),
         _ => None,
     }
 }

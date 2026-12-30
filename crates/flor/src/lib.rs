@@ -35,6 +35,16 @@ pub mod windows;
 // private modules
 mod min_wait_time;
 
+#[cfg(not(any(
+    feature = "layout-flex",
+    feature = "layout-grid",
+    feature = "layout-block",
+)))]
+compile_error!(
+    "flor requires at least one layout feature: \
+     enable `layout-flex`, `layout-grid`, or `layout-block`"
+);
+
 // Internal imports.
 use crate::error::Error;
 use crate::log_error::ResultLogExt;

@@ -4,24 +4,25 @@
 #![allow(clippy::needless_return)]
 
 use crate::error::Error;
+#[cfg(feature = "opengl")]
+use crate::graphics_gpu::renderer::{GlConfig, GlRenderer};
 #[cfg(feature = "direct2d")]
 use crate::graphics_gpu::{D2DConfig, D2DRenderer};
-#[cfg(feature = "opengl")]
-use crate::graphics_gpu::{GlConfig, GlRenderer};
-use crate::render::image_handle::FlorImageHandle;
+use crate::render::font::FlorFont;
+use crate::render::image::FlorImage;
 use crate::render::surface_id::FlorSurfaceId;
 #[cfg(feature = "svg")]
-use crate::render::svg_handle::FlorSvgHandle;
-use crate::render::text_format_handle::FlorTextFormatHandle;
+use crate::render::svg::FlorSvg;
+use crate::render::text_format::FlorTextFormat;
 use crate::render::text_layout::FlorLayoutText;
-use crate::render::{FlorBrushHandle, FlorRendererError};
+use crate::render::{FlorBrush, FlorRendererError};
 #[cfg(feature = "svg")]
 use flor_base::graphics::SvgDrawOptions;
 use flor_base::graphics::{
     Gradient, ImageDrawOptions, Path, PathDrawOptions, Render, RenderContext, SurfaceDrawOptions,
     TextDrawOptions,
 };
-use flor_base::types::{Color, Rect, Transform2D};
+use flor_base::types::{Color, Transform2D};
 use platform::WindowId;
 
 #[derive(Debug)]
@@ -78,13 +79,14 @@ impl FlorRenderer {
 
 impl RenderContext for FlorRenderer {
     type Error = FlorRendererError;
-    type ImageHandle = FlorImageHandle;
+    type Image = FlorImage;
     type SurfaceId = FlorSurfaceId;
-    type BrushHandle = FlorBrushHandle;
+    type Brush = FlorBrush;
     #[cfg(feature = "svg")]
-    type SvgHandle = FlorSvgHandle;
-    type TextFormatHandle = FlorTextFormatHandle;
-    type LayoutText = FlorLayoutText;
+    type Svg = FlorSvg;
+    type Font = FlorFont;
+    type TextFormat = FlorTextFormat;
+    type LayoutText<'a> = FlorLayoutText;
 
     fn begin(&mut self) -> Result<(), Self::Error> {
         match self {
@@ -185,136 +187,64 @@ impl RenderContext for FlorRenderer {
         Ok(())
     }
 
-    fn create_image_from_bytes(&mut self, bytes: &[u8]) -> Result<Self::ImageHandle, Self::Error> {
+    fn create_image_from_bytes(&mut self, bytes: &[u8]) -> Result<Self::Image, Self::Error> {
         match self {
             #[cfg(feature = "gpu-render-backend")]
-            FlorRenderer::GPU(g) => Ok(FlorImageHandle::GPU(g.create_image_from_bytes(bytes)?)),
+            FlorRenderer::GPU(g) => Ok(FlorImage::GPU(g.create_image_from_bytes(bytes)?)),
             #[cfg(feature = "cpu-render-backend")]
-            FlorRenderer::CPU(c) => Ok(FlorImageHandle::CPU(c.create_image_from_bytes(bytes)?)),
+            FlorRenderer::CPU(c) => Ok(FlorImage::CPU(c.create_image_from_bytes(bytes)?)),
         }
     }
 
     fn create_image_from_raw_bytes(
         &mut self,
-        raw_bytes: &Vec<Vec<u8>>,
+        raw_bytes: &[Vec<u8>],
         width: u32,
         height: u32,
         delays: Vec<u16>,
-    ) -> Result<Self::ImageHandle, Self::Error> {
+    ) -> Result<Self::Image, Self::Error> {
         match self {
             #[cfg(feature = "gpu-render-backend")]
-            FlorRenderer::GPU(g) => Ok(FlorImageHandle::GPU(
+            FlorRenderer::GPU(g) => Ok(FlorImage::GPU(
                 g.create_image_from_raw_bytes(raw_bytes, width, height, delays)?,
             )),
             #[cfg(feature = "cpu-render-backend")]
-            FlorRenderer::CPU(c) => Ok(FlorImageHandle::CPU(
+            FlorRenderer::CPU(c) => Ok(FlorImage::CPU(
                 c.create_image_from_raw_bytes(raw_bytes, width, height, delays)?,
             )),
         }
     }
 
     #[cfg(feature = "svg")]
-    fn create_svg(&mut self, bytes: &[u8]) -> Result<Self::SvgHandle, Self::Error> {
+    fn create_svg(&mut self, bytes: &[u8]) -> Result<Self::Svg, Self::Error> {
         match self {
             #[cfg(feature = "gpu-render-backend")]
-            FlorRenderer::GPU(g) => Ok(FlorSvgHandle::GPU(g.create_svg(bytes)?)),
+            FlorRenderer::GPU(g) => Ok(FlorSvg::GPU(g.create_svg(bytes)?)),
             #[cfg(feature = "cpu-render-backend")]
-            FlorRenderer::CPU(c) => Ok(FlorSvgHandle::CPU(c.create_svg(bytes)?)),
+            FlorRenderer::CPU(c) => Ok(FlorSvg::CPU(c.create_svg(bytes)?)),
         }
     }
 
-    fn create_text_format(
-        &mut self,
-        font_family_name: &str,
-    ) -> Result<Self::TextFormatHandle, Self::Error> {
+    fn create_solid_color_brush(&mut self, color: Color) -> Result<Self::Brush, Self::Error> {
         match self {
             #[cfg(feature = "gpu-render-backend")]
-            FlorRenderer::GPU(g) => Ok(FlorTextFormatHandle::GPU(
-                g.create_text_format(font_family_name)?,
-            )),
+            FlorRenderer::GPU(g) => Ok(FlorBrush::GPU(g.create_solid_color_brush(color)?)),
             #[cfg(feature = "cpu-render-backend")]
-            FlorRenderer::CPU(c) => Ok(FlorTextFormatHandle::CPU(
-                c.create_text_format(font_family_name)?,
-            )),
+            FlorRenderer::CPU(c) => Ok(FlorBrush::CPU(c.create_solid_color_brush(color)?)),
         }
     }
 
-    #[cfg(feature = "memory-font")]
-    fn create_text_format_from_bytes(
-        &mut self,
-        font_data: &[u8],
-        ttc_index: u32,
-    ) -> Result<Self::TextFormatHandle, Self::Error> {
+    fn create_gradient_brush(&mut self, gradient: &Gradient) -> Result<Self::Brush, Self::Error> {
         match self {
             #[cfg(feature = "gpu-render-backend")]
-            FlorRenderer::GPU(g) => Ok(FlorTextFormatHandle::GPU(
-                g.create_text_format_from_bytes(font_data, ttc_index)?,
-            )),
+            FlorRenderer::GPU(g) => Ok(FlorBrush::GPU(g.create_gradient_brush(gradient)?)),
             #[cfg(feature = "cpu-render-backend")]
-            FlorRenderer::CPU(c) => Ok(FlorTextFormatHandle::CPU(
-                c.create_text_format_from_bytes(font_data, ttc_index)?,
-            )),
+            FlorRenderer::CPU(c) => Ok(FlorBrush::CPU(c.create_gradient_brush(gradient)?)),
         }
     }
-
-    fn create_text_layout(
-        &self,
-        text: String,
-        bounds: Rect<f32>,
-        text_format: Self::TextFormatHandle,
-    ) -> Result<Self::LayoutText, Self::Error> {
-        match self {
-            #[cfg(feature = "gpu-render-backend")]
-            FlorRenderer::GPU(g) => {
-                if let FlorTextFormatHandle::GPU(inner_fmt) = text_format {
-                    return Ok(FlorLayoutText::GPU(
-                        g.create_text_layout(text, bounds, inner_fmt)?,
-                    ));
-                }
-            }
-            #[cfg(feature = "cpu-render-backend")]
-            FlorRenderer::CPU(c) => {
-                if let FlorTextFormatHandle::CPU(inner_fmt) = text_format {
-                    return Ok(FlorLayoutText::CPU(
-                        c.create_text_layout(text, bounds, inner_fmt)?,
-                    ));
-                }
-            }
-        }
-        Err(FlorRendererError::RenderNotFound)
-    }
-
-    fn create_solid_color_brush(
+    fn draw_image_ex(
         &mut self,
-        color: Color,
-        opacity: Option<f32>,
-    ) -> Result<Self::BrushHandle, Self::Error> {
-        match self {
-            #[cfg(feature = "gpu-render-backend")]
-            FlorRenderer::GPU(g) => Ok(FlorBrushHandle::GPU(
-                g.create_solid_color_brush(color, opacity)?,
-            )),
-            #[cfg(feature = "cpu-render-backend")]
-            FlorRenderer::CPU(c) => Ok(FlorBrushHandle::CPU(
-                c.create_solid_color_brush(color, opacity)?,
-            )),
-        }
-    }
-
-    fn create_gradient_brush(
-        &mut self,
-        gradient: &Gradient,
-    ) -> Result<Self::BrushHandle, Self::Error> {
-        match self {
-            #[cfg(feature = "gpu-render-backend")]
-            FlorRenderer::GPU(g) => Ok(FlorBrushHandle::GPU(g.create_gradient_brush(gradient)?)),
-            #[cfg(feature = "cpu-render-backend")]
-            FlorRenderer::CPU(c) => Ok(FlorBrushHandle::CPU(c.create_gradient_brush(gradient)?)),
-        }
-    }
-    fn draw_image(
-        &mut self,
-        handle: &Self::ImageHandle,
+        handle: &Self::Image,
         x: f32,
         y: f32,
         width: Option<f32>,
@@ -324,15 +254,15 @@ impl RenderContext for FlorRenderer {
         match self {
             #[cfg(feature = "gpu-render-backend")]
             FlorRenderer::GPU(g) => {
-                if let FlorImageHandle::GPU(inner) = handle {
-                    g.draw_image(inner, x, y, width, height, options)?;
+                if let FlorImage::GPU(inner) = handle {
+                    g.draw_image_ex(inner, x, y, width, height, options)?;
                     return Ok(()); // 成功则直接返回
                 }
             }
             #[cfg(feature = "cpu-render-backend")]
             FlorRenderer::CPU(c) => {
-                if let FlorImageHandle::CPU(inner) = handle {
-                    c.draw_image(inner, x, y, width, height, options)?;
+                if let FlorImage::CPU(inner) = handle {
+                    c.draw_image_ex(inner, x, y, width, height, options)?;
                     return Ok(()); // 成功则直接返回
                 }
             }
@@ -342,9 +272,9 @@ impl RenderContext for FlorRenderer {
     }
 
     #[cfg(feature = "svg")]
-    fn draw_svg(
+    fn draw_svg_ex(
         &mut self,
-        handle: &Self::SvgHandle,
+        handle: &Self::Svg,
         x: f32,
         y: f32,
         width: Option<f32>,
@@ -354,15 +284,15 @@ impl RenderContext for FlorRenderer {
         match self {
             #[cfg(feature = "gpu-render-backend")]
             FlorRenderer::GPU(g) => {
-                if let FlorSvgHandle::GPU(inner) = handle {
-                    g.draw_svg(inner, x, y, width, height, options)?;
+                if let FlorSvg::GPU(inner) = handle {
+                    g.draw_svg_ex(inner, x, y, width, height, options)?;
                     return Ok(());
                 }
             }
             #[cfg(feature = "cpu-render-backend")]
             FlorRenderer::CPU(c) => {
-                if let FlorSvgHandle::CPU(inner) = handle {
-                    c.draw_svg(inner, x, y, width, height, options)?;
+                if let FlorSvg::CPU(inner) = handle {
+                    c.draw_svg_ex(inner, x, y, width, height, options)?;
                     return Ok(());
                 }
             }
@@ -370,7 +300,7 @@ impl RenderContext for FlorRenderer {
         Err(FlorRendererError::RenderNotFound)
     }
 
-    fn draw_surface(
+    fn draw_surface_ex(
         &mut self,
         handle: &Self::SurfaceId,
         x: f32,
@@ -383,14 +313,14 @@ impl RenderContext for FlorRenderer {
             #[cfg(feature = "gpu-render-backend")]
             FlorRenderer::GPU(g) => {
                 if let FlorSurfaceId::GPU(inner) = handle {
-                    g.draw_surface(inner, x, y, width, height, options)?;
+                    g.draw_surface_ex(inner, x, y, width, height, options)?;
                     return Ok(());
                 }
             }
             #[cfg(feature = "cpu-render-backend")]
             FlorRenderer::CPU(c) => {
                 if let FlorSurfaceId::CPU(inner) = handle {
-                    c.draw_surface(inner, x, y, width, height, options)?;
+                    c.draw_surface_ex(inner, x, y, width, height, options)?;
                     return Ok(());
                 }
             }
@@ -398,76 +328,81 @@ impl RenderContext for FlorRenderer {
         Err(FlorRendererError::RenderNotFound)
     }
 
-    fn draw_text(
+    fn draw_text_ex(
         &mut self,
         text: &str,
-        text_format: &Self::TextFormatHandle,
+        font: &Self::Font,
+        text_format: &Self::TextFormat,
         left: f32,
         top: f32,
         width: f32,
         height: f32,
-        brush: &Self::BrushHandle,
+        brush: &Self::Brush,
         options: Option<&TextDrawOptions>,
     ) -> Result<(), Self::Error> {
-        match self {
+        match (self, font, text_format, brush) {
             #[cfg(feature = "gpu-render-backend")]
-            FlorRenderer::GPU(g) => {
-                if let (FlorTextFormatHandle::GPU(inner_fmt), FlorBrushHandle::GPU(inner_brush)) =
-                    (text_format, brush)
-                {
-                    g.draw_text(
-                        text,
-                        inner_fmt,
-                        left,
-                        top,
-                        width,
-                        height,
-                        inner_brush,
-                        options,
-                    )?;
-                    return Ok(());
-                }
+            (
+                FlorRenderer::GPU(g),
+                FlorFont::GPU(inner_font),
+                FlorTextFormat::GPU(inner_fmt),
+                FlorBrush::GPU(inner_brush),
+            ) => {
+                g.draw_text_ex(
+                    text,
+                    inner_font,
+                    inner_fmt,
+                    left,
+                    top,
+                    width,
+                    height,
+                    inner_brush,
+                    options,
+                )?;
+                Ok(())
             }
             #[cfg(feature = "cpu-render-backend")]
-            FlorRenderer::CPU(c) => {
-                if let (FlorTextFormatHandle::CPU(inner_fmt), FlorBrushHandle::CPU(inner_brush)) =
-                    (text_format, brush)
-                {
-                    c.draw_text(
-                        text,
-                        inner_fmt,
-                        left,
-                        top,
-                        width,
-                        height,
-                        inner_brush,
-                        options,
-                    )?;
-                    return Ok(());
-                }
+            (
+                FlorRenderer::CPU(c),
+                FlorFont::CPU(inner_font),
+                FlorTextFormat::CPU(inner_fmt),
+                FlorBrush::CPU(inner_brush),
+            ) => {
+                c.draw_text_ex(
+                    text,
+                    inner_font,
+                    inner_fmt,
+                    left,
+                    top,
+                    width,
+                    height,
+                    inner_brush,
+                    options,
+                )?;
+                Ok(())
             }
-        };
-        Err(FlorRendererError::RenderNotFound)
+            _ => Err(FlorRendererError::ResourceMismatch),
+        }
     }
 
-    fn draw_layout_text(
+    fn draw_layout_text_ex<'a>(
         &mut self,
-        layout_text: &Self::LayoutText,
-        brush: &Self::BrushHandle,
+        layout_text: &Self::LayoutText<'a>,
+        brush: &Self::Brush,
         options: Option<&TextDrawOptions>,
     ) -> Result<(), Self::Error> {
         match (self, layout_text) {
             #[cfg(feature = "gpu-render-backend")]
             (FlorRenderer::GPU(g), FlorLayoutText::GPU(inner_layout)) => {
-                if let FlorBrushHandle::GPU(inner_brush) = brush {
-                    g.draw_layout_text(inner_layout, inner_brush, options)?;
+                if let FlorBrush::GPU(inner_brush) = brush {
+                    g.draw_layout_text_ex(inner_layout, inner_brush, options)?;
                     return Ok(());
                 }
             }
             #[cfg(feature = "cpu-render-backend")]
             (FlorRenderer::CPU(c), FlorLayoutText::CPU(inner_layout)) => {
-                if let FlorBrushHandle::CPU(inner_brush) = brush {
-                    c.draw_layout_text(inner_layout, inner_brush, options)?;
+                if let FlorBrush::CPU(inner_brush) = brush {
+                    c.draw_layout_text_ex(inner_layout, inner_brush, options)?;
                     return Ok(());
                 }
             }
@@ -476,25 +411,25 @@ impl RenderContext for FlorRenderer {
         Err(FlorRendererError::RenderNotFound)
     }
 
-    fn draw_path(
+    fn draw_path_ex(
         &mut self,
         path: &Path,
-        brush: &Self::BrushHandle,
+        brush: &Self::Brush,
         stroke_width: f32,
         options: Option<&PathDrawOptions>,
     ) -> Result<(), Self::Error> {
         match self {
             #[cfg(feature = "gpu-render-backend")]
             FlorRenderer::GPU(g) => {
-                if let FlorBrushHandle::GPU(inner) = brush {
-                    g.draw_path(path, inner, stroke_width, options)?;
+                if let FlorBrush::GPU(inner) = brush {
+                    g.draw_path_ex(path, inner, stroke_width, options)?;
                     return Ok(());
                 }
             }
             #[cfg(feature = "cpu-render-backend")]
             FlorRenderer::CPU(c) => {
-                if let FlorBrushHandle::CPU(inner) = brush {
-                    c.draw_path(path, inner, stroke_width, options)?;
+                if let FlorBrush::CPU(inner) = brush {
+                    c.draw_path_ex(path, inner, stroke_width, options)?;
                     return Ok(());
                 }
             }
@@ -502,24 +437,24 @@ impl RenderContext for FlorRenderer {
         Err(FlorRendererError::RenderNotFound)
     }
 
-    fn fill_path(
+    fn fill_path_ex(
         &mut self,
         path: &Path,
-        brush: &Self::BrushHandle,
+        brush: &Self::Brush,
         options: Option<&PathDrawOptions>,
     ) -> Result<(), Self::Error> {
         match self {
             #[cfg(feature = "gpu-render-backend")]
             FlorRenderer::GPU(g) => {
-                if let FlorBrushHandle::GPU(inner) = brush {
-                    g.fill_path(path, inner, options)?;
+                if let FlorBrush::GPU(inner) = brush {
+                    g.fill_path_ex(path, inner, options)?;
                     return Ok(());
                 }
             }
             #[cfg(feature = "cpu-render-backend")]
             FlorRenderer::CPU(c) => {
-                if let FlorBrushHandle::CPU(inner) = brush {
-                    c.fill_path(path, inner, options)?;
+                if let FlorBrush::CPU(inner) = brush {
+                    c.fill_path_ex(path, inner, options)?;
                     return Ok(());
                 }
             }
@@ -527,28 +462,31 @@ impl RenderContext for FlorRenderer {
         Err(FlorRendererError::RenderNotFound)
     }
 
-    fn draw_quad(
+    fn draw_quad_ex(
         &mut self,
         left: f32,
         top: f32,
         width: f32,
         height: f32,
         border_width: f32,
-        brush: &Self::BrushHandle,
+        brush: &Self::Brush,
         options: Option<&PathDrawOptions>,
     ) -> Result<(), Self::Error> {
         match self {
             #[cfg(feature = "gpu-render-backend")]
             FlorRenderer::GPU(g) => {
-                if let FlorBrushHandle::GPU(inner) = brush {
-                    g.draw_quad(left, top, width, height, border_width, inner, options)?;
+                if let FlorBrush::GPU(inner) = brush {
+                    #[cfg(feature = "direct2d")]
+                    g.draw_quad_ex(left, top, width, height, border_width, inner, options)?;
+                    #[cfg(feature = "opengl")]
+                    g.draw_quad_ex(left, top, width, height, border_width, inner, options)?;
                     return Ok(());
                 }
             }
             #[cfg(feature = "cpu-render-backend")]
             FlorRenderer::CPU(c) => {
-                if let FlorBrushHandle::CPU(inner) = brush {
-                    c.draw_quad(left, top, width, height, border_width, inner, options)?;
+                if let FlorBrush::CPU(inner) = brush {
+                    c.draw_quad_ex(left, top, width, height, border_width, inner, options)?;
                     return Ok(());
                 }
             }
@@ -556,28 +494,28 @@ impl RenderContext for FlorRenderer {
         Err(FlorRendererError::RenderNotFound)
     }
 
-    fn fill_quad(
+    fn fill_quad_ex(
         &mut self,
         left: f32,
         top: f32,
         width: f32,
         height: f32,
-        brush: &Self::BrushHandle,
+        brush: &Self::Brush,
         corner_radius: Option<f32>,
         options: Option<&PathDrawOptions>,
     ) -> Result<(), Self::Error> {
         match self {
             #[cfg(feature = "gpu-render-backend")]
             FlorRenderer::GPU(g) => {
-                if let FlorBrushHandle::GPU(inner) = brush {
-                    g.fill_quad(left, top, width, height, inner, corner_radius, options)?;
+                if let FlorBrush::GPU(inner) = brush {
+                    g.fill_quad_ex(left, top, width, height, inner, corner_radius, options)?;
                     return Ok(());
                 }
             }
             #[cfg(feature = "cpu-render-backend")]
             FlorRenderer::CPU(c) => {
-                if let FlorBrushHandle::CPU(inner) = brush {
-                    c.fill_quad(left, top, width, height, inner, corner_radius, options)?;
+                if let FlorBrush::CPU(inner) = brush {
+                    c.fill_quad_ex(left, top, width, height, inner, corner_radius, options)?;
                     return Ok(());
                 }
             }

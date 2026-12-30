@@ -8,6 +8,8 @@ pub enum GlError {
     ImageError(#[from] image::ImageError),
     #[error("custom error: `{0}`")]
     CustomError(String),
+    #[error("invalid font data or font collection index")]
+    InvalidFont,
 }
 
 impl From<String> for GlError {

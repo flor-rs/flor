@@ -1,3 +1,4 @@
+use crate::renderer::types::GlGradientData;
 use flor_base::types::Transform2D;
 use glow::HasContext;
 
@@ -160,12 +161,7 @@ impl ShaderProgram {
         }
     }
 
-    pub fn bind_brush_data(
-        &self,
-        gl: &glow::Context,
-        data: &crate::handle::GlGradientData,
-        tex_unit_index: i32,
-    ) {
+    pub fn bind_brush_data(&self, gl: &glow::Context, data: &GlGradientData, tex_unit_index: i32) {
         unsafe {
             if let Some(loc) = gl.get_uniform_location(self.id, "u_gradient_type") {
                 gl.uniform_1_i32(Some(&loc), data.gradient_type);

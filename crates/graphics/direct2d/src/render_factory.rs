@@ -1,8 +1,9 @@
-use crate::handle::D2DRenderer;
 #[cfg(feature = "memory-font")]
-use crate::memory_font::MemoryFontFileLoader;
+use crate::renderer::types::MemoryFontFileLoader;
+use crate::D2DRenderer;
 use log::debug;
 use lru::LruCache;
+use rustc_hash::FxBuildHasher;
 use std::mem::ManuallyDrop;
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
@@ -53,6 +54,14 @@ unsafe impl Sync for RenderFactory {}
 unsafe impl Send for RenderFactory {}
 
 impl RenderFactory {
+    /// 文本测量可以在窗口和 WIC 工厂初始化之前执行。
+    pub(crate) fn write_factory() -> Result<IDWriteFactory, windows::core::Error> {
+        if let Some(factory) = RENDER_FACTORY.get() {
+            return Ok(factory.write_factory.clone());
+        }
+        unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }
+    }
+
     pub fn try_init() -> Result<(), windows::core::Error> {
         debug!("init render factory.");
         if RENDER_FACTORY.get().is_none() {
@@ -107,6 +116,16 @@ impl RenderFactory {
             .expect("RenderFactory not initialized.")
     }
 
+    /// 保证进程级工厂已就绪并返回引用。
+    ///
+    /// `D2DTextLayout` / `D2DTextFormatHandle` 不持有 renderer 实例，首次成型
+    /// (`rebuild` / `ensure_layout`) 时通过它懒初始化，因此布局对象可以在没有
+    /// `D2DRenderer` 的情况下完成创建、测量与命中测试。工厂本身不依赖 HWND。
+    pub fn ensure() -> Result<&'static RenderFactory, windows::core::Error> {
+        Self::try_init()?;
+        Ok(Self::get())
+    }
+
     pub fn create_render(
         &self,
         hwnd: HWND,
@@ -146,7 +165,10 @@ impl RenderFactory {
                 cached_crop_effect: None,
                 cached_blur_bitmap: None,
                 last_blur_radius: 0.0,
-                lur: LruCache::new(NonZeroUsize::new(512).unwrap_or_else(|| unreachable!())),
+                lur: LruCache::with_hasher(
+                    NonZeroUsize::new(512).unwrap_or_else(|| unreachable!()),
+                    FxBuildHasher,
+                ),
                 layer_pool: vec![],
                 clip_stack: vec![],
                 transform_stack: vec![],

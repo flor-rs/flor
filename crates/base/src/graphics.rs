@@ -10,7 +10,6 @@
 mod draw_options;
 mod error;
 mod gradient;
-mod handle;
 mod path;
 mod render;
 mod scale_mode;
@@ -18,6 +17,7 @@ mod shadow;
 mod text;
 
 pub use {
-    draw_options::*, error::*, gradient::*, handle::*, path::*, render::*, scale_mode::*,
-    shadow::*, text::*,
+    draw_options::*, error::*, gradient::*, path::*, render::*, scale_mode::*, shadow::*, text::*,
 };
+
+pub use parlance::*;

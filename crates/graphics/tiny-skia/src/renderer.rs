@@ -1,31 +1,43 @@
 use crate::error::TinySkiaError;
-use crate::handle::{
-    SurfaceSlotId, TinySkiaBrushHandle, TinySkiaImageHandle, TinySkiaSurfaceId,
-    TinySkiaTextFormatHandle,
+use crate::types::{
+    SurfaceSlotId, TinySkiaBrush, TinySkiaFont, TinySkiaImage, TinySkiaSurfaceId,
+    TinySkiaTextFormat,
 };
+use flor_base::graphics::parley::ParleyTextLayout;
 use flor_base::graphics::{
     Gradient, ImageDrawOptions, LayoutText, ParagraphAlignment, Path, PathDrawOptions, Render,
-    RenderContext, SurfaceDrawOptions, TextDrawOptions, FONT_SYSTEM,
+    RenderContext, SurfaceDrawOptions, TextDrawOptions,
 };
 use flor_base::types::{Color, Rect, Transform2D};
-use libblur::BlurError;
 use slotmap::SlotMap;
+use std::fmt::{Debug, Formatter};
+use std::sync::Arc;
+use swash::scale::image::{Content as SwashContent, Image as SwashImage};
+use swash::scale::Source as SwashSource;
 use tiny_skia::{Paint, Pixmap, PixmapMut, PixmapPaint, PremultipliedColorU8};
 #[cfg(feature = "svg")]
 use {
-    crate::handle::{SvgSlotId, TinySkiaSvgHandle},
+    crate::renderer::types::{SvgSlotId, TinySkiaSvg},
     flor_base::graphics::SvgDrawOptions,
 };
 
+pub mod blur;
 mod config;
+pub mod glyph_cache;
+pub mod growing_pixmap;
+pub mod scratch_buffer;
+pub mod text;
+pub mod types;
+
 use crate::display_context::{DisplayContext, NativeDisplayContext};
 use crate::has_transform::HasTransform;
-use crate::text_layout::TinySkiaTextLayout;
+use crate::scratch_buffer::ScratchBuffer;
 use crate::to_tiny_skia::ToTinySkia;
 pub use config::*;
 use flor_base::graphics;
+use glyph_cache::{GlyphCache, GlyphKey, GLYPH_PPEM_QUANTIZATION};
+use growing_pixmap::{GrowingPixmap, TEXT_SHADOW_ALPHA_MAX_BYTES};
 
-#[derive(Debug)]
 pub struct TinySkiaRenderer {
     pub context: NativeDisplayContext,
     pub default_pixmap: Pixmap,
@@ -36,16 +48,43 @@ pub struct TinySkiaRenderer {
     pub transform_stack: Vec<tiny_skia::Transform>,
     pub current_render_target: Option<SurfaceSlotId>,
 
-    // Text rendering caches
-    pub swash_cache: cosmic_text::SwashCache,
-
     // Clipping state
     pub clip_stack: Vec<(tiny_skia::Path, Option<tiny_skia::Mask>)>,
     pub active_clip: Option<tiny_skia::Mask>,
     pub clip_suspended: bool,
+    /// 与 clip_stack 一一对应的屏幕矩形交集，供文本绘制做行/字形级视口剔除
+    pub clip_rect_stack: Vec<(f32, f32, f32, f32)>,
+
+    // font / swash 缓存
+    /// 字形缓存及光栅化管理器
+    glyph_cache: GlyphCache,
+
+    /// 文本特效的动态 RGBA 图层
+    text_effect_pixmap: GrowingPixmap,
+
+    /// 文本阴影的 Alpha 临时缓冲
+    text_shadow_alpha: ScratchBuffer,
+
+    /// 渐变字形局部颜色缓冲
+    glyph_gradient_pixels: ScratchBuffer,
+
+    /// 仿射字形局部颜色缓冲（与渐变缓冲独立，可同时借用）
+    glyph_affine_pixels: ScratchBuffer,
 
     // Scale factor
     pub dpi_scale: (f32, f32),
+}
+
+/// 防止异常字号导致过大的字形光栅化分配
+const GLYPH_MAX_PPEM: f32 = 1024.0;
+
+/// 单个字形临时 RGBA 缓冲的缩容保留容量。
+const GLYPH_SCRATCH_RETAIN_BYTES: usize = 256 * 1024;
+
+impl Debug for TinySkiaRenderer {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TinySkiaRenderer")
+    }
 }
 
 impl Render for TinySkiaRenderer {
@@ -74,46 +113,21 @@ impl Render for TinySkiaRenderer {
             wait_v_sync,
             transform_stack: vec![tiny_skia::Transform::identity()],
             current_render_target: None,
-            swash_cache: cosmic_text::SwashCache::new(),
             clip_stack: Vec::new(),
             active_clip: None,
             clip_suspended: false,
+            clip_rect_stack: Vec::new(),
+            glyph_cache: GlyphCache::new(),
+            text_effect_pixmap: GrowingPixmap::new(),
+            text_shadow_alpha: ScratchBuffer::new(ScratchBuffer::TEXT_SHADOW_RETAIN_BYTES),
+            glyph_gradient_pixels: ScratchBuffer::new(GLYPH_SCRATCH_RETAIN_BYTES),
+            glyph_affine_pixels: ScratchBuffer::new(GLYPH_SCRATCH_RETAIN_BYTES),
             dpi_scale: (1.0, 1.0),
         })
     }
 }
 
 impl TinySkiaRenderer {
-    fn fast_blur(
-        pixels: &mut [PremultipliedColorU8],
-        width: usize,
-        height: usize,
-        radius: u32,
-    ) -> Result<(), TinySkiaError> {
-        if radius == 0 || width == 0 || height == 0 {
-            return Err(TinySkiaError::BlurError(BlurError::InvalidArguments));
-        }
-
-        let byte_slice = unsafe {
-            std::slice::from_raw_parts_mut(pixels.as_mut_ptr() as *mut u8, pixels.len() * 4)
-        };
-
-        let mut dst_image = libblur::BlurImageMut::borrow(
-            byte_slice,
-            width as u32,
-            height as u32,
-            libblur::FastBlurChannels::Channels4,
-        );
-
-        libblur::fast_gaussian_next(
-            &mut dst_image,
-            libblur::AnisotropicRadius::new(radius),
-            libblur::ThreadingPolicy::Adaptive,
-            libblur::EdgeMode2D::new(libblur::EdgeMode::Clamp),
-        )?;
-        Ok(())
-    }
-
     fn get_current_transform(&self) -> tiny_skia::Transform {
         self.transform_stack
             .last()
@@ -141,29 +155,6 @@ impl TinySkiaRenderer {
             }
         }
         f(&mut self.default_pixmap.as_mut(), clip)
-    }
-
-    /// Helper to get swash cache and current pixmap simultaneously without closure capture issues
-    fn split_pixmap_and_cache(
-        &'_ mut self,
-    ) -> (
-        &'_ mut cosmic_text::SwashCache,
-        PixmapMut<'_>,
-        Option<&tiny_skia::Mask>,
-    ) {
-        let clip = self.active_clip.as_ref();
-
-        let pixmap = if let Some(target) = self.current_render_target {
-            if let Some(surface) = self.surface_pixmap.get_mut(target) {
-                surface.as_mut()
-            } else {
-                self.default_pixmap.as_mut()
-            }
-        } else {
-            self.default_pixmap.as_mut()
-        };
-
-        (&mut self.swash_cache, pixmap, clip)
     }
 
     fn build_tiny_skia_path(path: &Path) -> Option<tiny_skia::Path> {
@@ -274,6 +265,49 @@ impl TinySkiaRenderer {
         Ok(())
     }
 
+    fn target_size(&self) -> (u32, u32) {
+        let target = self
+            .current_render_target
+            .and_then(|id| self.surface_pixmap.get(id))
+            .unwrap_or(&self.default_pixmap);
+        (target.width(), target.height())
+    }
+
+    fn build_clip_mask(
+        size: (u32, u32),
+        path: &tiny_skia::Path,
+        previous: Option<&tiny_skia::Mask>,
+    ) -> Option<tiny_skia::Mask> {
+        let transform = tiny_skia::Transform::identity();
+        let mut mask = if let Some(previous) = previous {
+            previous.clone()
+        } else {
+            tiny_skia::Mask::new(size.0, size.1)?
+        };
+        if previous.is_some() {
+            mask.intersect_path(path, tiny_skia::FillRule::Winding, true, transform);
+        } else {
+            mask.fill_path(path, tiny_skia::FillRule::Winding, true, transform);
+        }
+        Some(mask)
+    }
+
+    fn refresh_target_clip(&mut self) {
+        let size = self.target_size();
+        if self.clip_stack.last().is_some_and(|(_, mask)| {
+            mask.as_ref()
+                .is_none_or(|mask| (mask.width(), mask.height()) != size)
+        }) {
+            // 每层遮罩都包含上层的交集，切换尺寸时从原始路径重新生成。
+            let mut previous = None;
+            for (path, mask) in &mut self.clip_stack {
+                *mask = Self::build_clip_mask(size, path, previous);
+                previous = mask.as_ref();
+            }
+        }
+        self.update_clip_mask();
+    }
+
     fn update_clip_mask(&mut self) {
         if self.clip_suspended || self.clip_stack.is_empty() {
             self.active_clip = None;
@@ -287,85 +321,129 @@ impl TinySkiaRenderer {
         }
     }
 
-    fn push_path_internal(&mut self, ts_path: tiny_skia::Path) {
-        let width = self.default_pixmap.width();
-        let height = self.default_pixmap.height();
+    /// 按 clip_stack 逐层求交重建矩形栈，保证长度与内容严格对应。
+    fn rebuild_clip_rect_stack(&mut self) {
+        self.clip_rect_stack.clear();
+        for (path, _) in &self.clip_stack {
+            let b = path.bounds();
+            let rect = match self.clip_rect_stack.last().copied() {
+                Some((pl, pt, pr, pb)) => (
+                    pl.max(b.left()),
+                    pt.max(b.top()),
+                    pr.min(b.right()),
+                    pb.min(b.bottom()),
+                ),
+                None => (b.left(), b.top(), b.right(), b.bottom()),
+            };
+            self.clip_rect_stack.push(rect);
+        }
+    }
 
+    fn push_path_internal(&mut self, ts_path: tiny_skia::Path) {
         let prev_mask = self.clip_stack.last().and_then(|(_, m)| m.as_ref());
 
-        if let Some(mut new_mask) = tiny_skia::Mask::new(width, height) {
-            if let Some(prev) = prev_mask {
-                new_mask.clone_from(prev);
-                new_mask.intersect_path(
-                    &ts_path,
-                    tiny_skia::FillRule::Winding,
-                    true,
-                    tiny_skia::Transform::identity(),
-                );
-            } else {
-                new_mask.fill_path(
-                    &ts_path,
-                    tiny_skia::FillRule::Winding,
-                    true,
-                    tiny_skia::Transform::identity(),
-                );
+        // 本层 clip 的屏幕矩形（与上层求交），供文本绘制做视口剔除。
+        // mask 一律以 identity 填充，故 ts_path.bounds() 就是屏幕坐标；
+        // 变换栈非空时路径语义不确定，退化为不可剔除的无穷矩形。
+        let t = self.get_current_transform();
+        let identity_transform =
+            t.sx == 1.0 && t.sy == 1.0 && t.kx == 0.0 && t.ky == 0.0 && t.tx == 0.0 && t.ty == 0.0;
+        let rect = if identity_transform {
+            let b = ts_path.bounds();
+            match self.clip_rect_stack.last().copied() {
+                Some((pl, pt, pr, pb)) => (
+                    pl.max(b.left()),
+                    pt.max(b.top()),
+                    pr.min(b.right()),
+                    pb.min(b.bottom()),
+                ),
+                None => (b.left(), b.top(), b.right(), b.bottom()),
             }
-            self.clip_stack.push((ts_path, Some(new_mask)));
         } else {
-            self.clip_stack.push((ts_path, None));
-        }
+            (
+                f32::NEG_INFINITY,
+                f32::NEG_INFINITY,
+                f32::INFINITY,
+                f32::INFINITY,
+            )
+        };
+        self.clip_rect_stack.push(rect);
+
+        let mask = Self::build_clip_mask(self.target_size(), &ts_path, prev_mask);
+        self.clip_stack.push((ts_path, mask));
 
         self.update_clip_mask();
     }
 
-    fn set_brush(brush: &TinySkiaBrushHandle, paint: &mut Paint) {
+    /// 普通图形绘制使用的画笔设置。
+    fn set_brush(brush: &TinySkiaBrush, paint: &mut Paint) {
+        Self::set_brush_with_transform(brush, paint, tiny_skia::Transform::identity());
+    }
+
+    /// 设置画笔，并指定画笔自身的坐标变换。
+    ///
+    /// shader_transform 只影响渐变坐标，
+    /// 不影响实际绘制的几何图形。
+    fn set_brush_with_transform(
+        brush: &TinySkiaBrush,
+        paint: &mut Paint,
+        shader_transform: tiny_skia::Transform,
+    ) {
         match brush {
-            TinySkiaBrushHandle::Solid(color) => {
+            TinySkiaBrush::Inherit => paint.set_color(tiny_skia::Color::WHITE),
+            TinySkiaBrush::Solid(color) => {
                 paint.set_color(*color);
             }
-            TinySkiaBrushHandle::Gradient { gradient } => {
-                let mut stops = Vec::new();
-                match gradient {
-                    Gradient::Linear { start, end, colors } => {
-                        for (pos, c) in colors {
-                            stops.push(tiny_skia::GradientStop::new(*pos, c.to_tiny_skia()));
-                        }
-                        if let Some(shader) = tiny_skia::LinearGradient::new(
-                            tiny_skia::Point::from_xy(start.0, start.1),
-                            tiny_skia::Point::from_xy(end.0, end.1),
-                            stops,
-                            tiny_skia::SpreadMode::Pad,
-                            tiny_skia::Transform::identity(),
-                        ) {
-                            paint.shader = shader;
-                        } else {
-                            paint.set_color_rgba8(0, 0, 0, 255);
-                        }
-                    }
-                    Gradient::Radial {
-                        center,
-                        radius,
-                        colors,
-                    } => {
-                        for (pos, c) in colors {
-                            stops.push(tiny_skia::GradientStop::new(*pos, c.to_tiny_skia()));
-                        }
-                        if let Some(shader) = tiny_skia::RadialGradient::new(
-                            tiny_skia::Point::from_xy(center.0, center.1),
-                            0.0,
-                            tiny_skia::Point::from_xy(center.0, center.1),
-                            *radius,
-                            stops,
-                            tiny_skia::SpreadMode::Pad,
-                            tiny_skia::Transform::identity(),
-                        ) {
-                            paint.shader = shader;
-                        } else {
-                            paint.set_color_rgba8(0, 0, 0, 255);
-                        }
+
+            TinySkiaBrush::Gradient { gradient } => match gradient {
+                Gradient::Linear { start, end, colors } => {
+                    let stops = colors
+                        .iter()
+                        .map(|(pos, color)| {
+                            tiny_skia::GradientStop::new(*pos, color.to_tiny_skia())
+                        })
+                        .collect();
+
+                    if let Some(shader) = tiny_skia::LinearGradient::new(
+                        tiny_skia::Point::from_xy(start.0, start.1),
+                        tiny_skia::Point::from_xy(end.0, end.1),
+                        stops,
+                        tiny_skia::SpreadMode::Pad,
+                        shader_transform,
+                    ) {
+                        paint.shader = shader;
+                    } else {
+                        paint.set_color_rgba8(0, 0, 0, 255);
                     }
                 }
-            }
+
+                Gradient::Radial {
+                    center,
+                    radius,
+                    colors,
+                } => {
+                    let stops = colors
+                        .iter()
+                        .map(|(pos, color)| {
+                            tiny_skia::GradientStop::new(*pos, color.to_tiny_skia())
+                        })
+                        .collect();
+
+                    if let Some(shader) = tiny_skia::RadialGradient::new(
+                        tiny_skia::Point::from_xy(center.0, center.1),
+                        0.0,
+                        tiny_skia::Point::from_xy(center.0, center.1),
+                        *radius,
+                        stops,
+                        tiny_skia::SpreadMode::Pad,
+                        shader_transform,
+                    ) {
+                        paint.shader = shader;
+                    } else {
+                        paint.set_color_rgba8(0, 0, 0, 255);
+                    }
+                }
+            },
         }
     }
 
@@ -432,21 +510,6 @@ impl TinySkiaRenderer {
         clone.data_mut().copy_from_slice(pixmap.data());
         Some(clone)
     }
-
-    fn get_glyph_pixel(
-        glyph_color: Option<tiny_skia::Color>,
-        a: f32,
-        fa: u8,
-    ) -> PremultipliedColorU8 {
-        if let Some(c) = glyph_color {
-            let mut p_color = c;
-            p_color.apply_opacity(a);
-            p_color.premultiply().to_color_u8()
-        } else {
-            PremultipliedColorU8::from_rgba(fa, fa, fa, fa)
-                .unwrap_or(PremultipliedColorU8::TRANSPARENT)
-        }
-    }
 }
 
 struct FuncTimer(&'static str, std::time::Instant);
@@ -457,22 +520,23 @@ impl FuncTimer {
 }
 impl Drop for FuncTimer {
     fn drop(&mut self) {
-        // let elapsed = self.1.elapsed();
-        // println!(
-        //     "[RenderContext] TinySkiaRenderer::{} took {:?}",
-        //     self.0, elapsed
-        // );
+        let elapsed = self.1.elapsed();
+        // 只打印明显耗时的方法，避免每帧刷屏；需要全量时把阈值调成 0。
+        if elapsed.as_micros() >= 100 {
+            println!("[RC] {} took {:?}", self.0, elapsed);
+        }
     }
 }
 impl RenderContext for TinySkiaRenderer {
     type Error = TinySkiaError;
-    type ImageHandle = TinySkiaImageHandle;
+    type Image = TinySkiaImage;
     type SurfaceId = TinySkiaSurfaceId;
-    type BrushHandle = TinySkiaBrushHandle;
+    type Brush = TinySkiaBrush;
     #[cfg(feature = "svg")]
-    type SvgHandle = TinySkiaSvgHandle;
-    type TextFormatHandle = TinySkiaTextFormatHandle;
-    type LayoutText = TinySkiaTextLayout;
+    type Svg = TinySkiaSvg;
+    type Font = TinySkiaFont;
+    type TextFormat = TinySkiaTextFormat;
+    type LayoutText<'a> = ParleyTextLayout<'a, TinySkiaBrush>;
 
     fn begin(&mut self) -> Result<(), Self::Error> {
         let _timer = FuncTimer::new("begin");
@@ -481,6 +545,13 @@ impl RenderContext for TinySkiaRenderer {
 
     fn end(&mut self) -> Result<(), Self::Error> {
         let _timer = FuncTimer::new("end");
+        // 字形缓存及各临时像素缓冲在帧末统一维护。
+        self.glyph_cache.finish_frame();
+        self.text_effect_pixmap.finish_frame();
+        self.text_shadow_alpha.finish_frame();
+        self.glyph_gradient_pixels.finish_frame();
+        self.glyph_affine_pixels.finish_frame();
+
         self.context.present(
             self.default_pixmap.width(),
             self.default_pixmap.height(),
@@ -522,6 +593,7 @@ impl RenderContext for TinySkiaRenderer {
         if let Some(pixmap) = Pixmap::new(width.max(1), height.max(1)) {
             self.default_pixmap = pixmap;
             self.clip_stack.clear();
+            self.clip_rect_stack.clear();
             self.active_clip = None;
         }
         Ok(())
@@ -544,6 +616,9 @@ impl RenderContext for TinySkiaRenderer {
         let _timer = FuncTimer::new("set_render_target");
         if self.surface_pixmap.contains_key(surface_id.id) {
             self.current_render_target = Some(surface_id.id);
+            self.refresh_target_clip();
+            // 离屏 surface 的尺寸/坐标系与主画布不同，禁用视口剔除
+            self.clip_rect_stack.clear();
             Ok(())
         } else {
             Err(TinySkiaError::SurfaceNotFoundError)
@@ -553,10 +628,13 @@ impl RenderContext for TinySkiaRenderer {
     fn reset_render_target(&mut self) -> Result<(), Self::Error> {
         let _timer = FuncTimer::new("reset_render_target");
         self.current_render_target = None;
+        self.refresh_target_clip();
+        // 离屏期间 clip_stack 可能继续 push/pop，回到主画布时按它重建，保证一一对应
+        self.rebuild_clip_rect_stack();
         Ok(())
     }
 
-    fn create_image_from_bytes(&mut self, bytes: &[u8]) -> Result<Self::ImageHandle, Self::Error> {
+    fn create_image_from_bytes(&mut self, bytes: &[u8]) -> Result<Self::Image, Self::Error> {
         let _timer = FuncTimer::new("create_image_from_bytes");
         let img = image::load_from_memory(bytes).map_err(|_| TinySkiaError::ImageDecodeError)?;
         let rgba = img.to_rgba8();
@@ -568,22 +646,22 @@ impl RenderContext for TinySkiaRenderer {
         let slice = pixmap.data_mut();
         Self::convert_rgba_to_premultiplied(&rgba, slice);
 
-        Ok(TinySkiaImageHandle {
+        Ok(TinySkiaImage {
             width,
             height,
             delays: vec![0],
             total_delays: 0,
-            frames: std::sync::Arc::new(vec![pixmap]),
+            frames: Arc::new(vec![pixmap]),
         })
     }
 
     fn create_image_from_raw_bytes(
         &mut self,
-        raw_bytes: &Vec<Vec<u8>>,
+        raw_bytes: &[Vec<u8>],
         width: u32,
         height: u32,
         delays: Vec<u16>,
-    ) -> Result<Self::ImageHandle, Self::Error> {
+    ) -> Result<Self::Image, Self::Error> {
         let _timer = FuncTimer::new("create_image_from_raw_bytes");
         let mut frames = Vec::with_capacity(raw_bytes.len());
         for frame_bytes in raw_bytes {
@@ -596,94 +674,49 @@ impl RenderContext for TinySkiaRenderer {
 
         let total_delays = delays.iter().map(|&d| d as u128).sum();
 
-        Ok(TinySkiaImageHandle {
+        Ok(TinySkiaImage {
             width,
             height,
             delays,
             total_delays,
-            frames: std::sync::Arc::new(frames),
+            frames: Arc::new(frames),
         })
     }
 
     #[cfg(feature = "svg")]
-    fn create_svg(&mut self, bytes: &[u8]) -> Result<Self::SvgHandle, Self::Error> {
+    fn create_svg(&mut self, bytes: &[u8]) -> Result<Self::Svg, Self::Error> {
         let _timer = FuncTimer::new("create_svg");
         let opt = usvg::Options::default();
         let tree =
             usvg::Tree::from_data(bytes, &opt).map_err(|_| TinySkiaError::CreateSurfaceError)?;
 
         let size = tree.size();
-        Ok(TinySkiaSvgHandle {
+        Ok(TinySkiaSvg {
             width: size.width().ceil() as u32,
             height: size.height().ceil() as u32,
-            tree: std::sync::Arc::new(tree),
-            cache: std::sync::Arc::new(parking_lot::RwLock::new(crate::handle::SvgCache {
+            tree: Arc::new(tree),
+            cache: Arc::new(parking_lot::RwLock::new(types::SvgCache {
                 svg_pixmap: None,
                 shadow_pixmap: None,
             })),
         })
     }
 
-    fn create_text_format(
-        &mut self,
-        font_family_name: &str,
-    ) -> Result<Self::TextFormatHandle, Self::Error> {
-        let _timer = FuncTimer::new("create_text_format");
-        Ok(TinySkiaTextFormatHandle::new_with_font_family_name(
-            font_family_name,
-        ))
-    }
-
-    #[cfg(feature = "memory-font")]
-    fn create_text_format_from_bytes(
-        &mut self,
-        font_data: &[u8],
-        _ttc_index: u32,
-    ) -> Result<Self::TextFormatHandle, Self::Error> {
-        let _timer = FuncTimer::new("create_text_format_from_bytes");
-        let source = cosmic_text::fontdb::Source::Binary(std::sync::Arc::new(font_data.to_vec()));
-        Ok(TinySkiaTextFormatHandle::new_with_font_source(source))
-    }
-
-    fn create_text_layout(
-        &self,
-        text: String,
-        bounds: Rect<f32>,
-        text_format: Self::TextFormatHandle,
-    ) -> Result<Self::LayoutText, Self::Error> {
-        let _timer = FuncTimer::new("create_text_layout");
-        let mut layout =
-            crate::text_layout::TinySkiaTextLayout::create_text_layout(text, bounds, text_format);
-        layout.set_dpi_scale(self.dpi_scale.0, self.dpi_scale.1);
-        Ok(layout)
-    }
-
-    fn create_solid_color_brush(
-        &mut self,
-        color: Color,
-        opacity: Option<f32>,
-    ) -> Result<Self::BrushHandle, Self::Error> {
+    fn create_solid_color_brush(&mut self, color: Color) -> Result<Self::Brush, Self::Error> {
         let _timer = FuncTimer::new("create_solid_color_brush");
-        let mut tiny_color = color.to_tiny_skia();
-        if let Some(op) = opacity {
-            tiny_color.apply_opacity(op);
-        }
-        Ok(TinySkiaBrushHandle::Solid(tiny_color))
+        Ok(TinySkiaBrush::Solid(color.to_tiny_skia()))
     }
 
-    fn create_gradient_brush(
-        &mut self,
-        gradient: &Gradient,
-    ) -> Result<Self::BrushHandle, Self::Error> {
+    fn create_gradient_brush(&mut self, gradient: &Gradient) -> Result<Self::Brush, Self::Error> {
         let _timer = FuncTimer::new("create_gradient_brush");
-        Ok(TinySkiaBrushHandle::Gradient {
+        Ok(TinySkiaBrush::Gradient {
             gradient: gradient.clone(),
         })
     }
 
-    fn draw_image(
+    fn draw_image_ex(
         &mut self,
-        handle: &Self::ImageHandle,
+        handle: &Self::Image,
         x: f32,
         y: f32,
         width: Option<f32>,
@@ -841,9 +874,9 @@ impl RenderContext for TinySkiaRenderer {
     }
 
     #[cfg(feature = "svg")]
-    fn draw_svg(
+    fn draw_svg_ex(
         &mut self,
-        handle: &Self::SvgHandle,
+        handle: &Self::Svg,
         x: f32,
         y: f32,
         width: Option<f32>,
@@ -1026,7 +1059,7 @@ impl RenderContext for TinySkiaRenderer {
         Ok(())
     }
 
-    fn draw_surface(
+    fn draw_surface_ex(
         &mut self,
         handle: &Self::SurfaceId,
         x: f32,
@@ -1101,482 +1134,41 @@ impl RenderContext for TinySkiaRenderer {
         Ok(())
     }
 
-    fn draw_text(
+    fn draw_text_ex<'a>(
         &mut self,
-        text: &str,
-        text_format: &Self::TextFormatHandle,
+        text: &'a str,
+        font: &Self::Font,
+        text_format: &Self::TextFormat,
         left: f32,
         top: f32,
         width: f32,
         height: f32,
-        brush: &Self::BrushHandle,
+        brush: &Self::Brush,
         options: Option<&TextDrawOptions>,
     ) -> Result<(), Self::Error> {
         let _timer = FuncTimer::new("draw_text");
 
-        let text_layout = self.create_text_layout(
-            text.to_string(),
-            Rect {
-                x: left,
-                y: top,
-                w: width,
-                h: height,
-            },
-            text_format.clone(),
-        )?;
-
-        self.draw_layout_text(&text_layout, brush, options)
+        // draw_text 是便捷入口：按给定矩形创建一次性布局，再走同一套字形绘制流程。
+        let mut layout_text: <Self as RenderContext>::LayoutText<'a> =
+            ParleyTextLayout::borrowed(text, Rect::new(left, top, width, height));
+        layout_text.set_font(font);
+        layout_text.set_default_text_format(text_format.clone());
+        self.draw_layout_text_ex(&layout_text, brush, options)
     }
 
-    fn draw_layout_text(
+    fn draw_layout_text_ex<'a>(
         &mut self,
-        layout_text: &Self::LayoutText,
-        brush: &Self::BrushHandle,
+        layout_text: &Self::LayoutText<'a>,
+        brush: &Self::Brush,
         options: Option<&TextDrawOptions>,
     ) -> Result<(), Self::Error> {
-        let _timer = FuncTimer::new("draw_layout_text");
-        let (dpi_x, dpi_y) = self.dpi_scale;
-        let bounds = layout_text.bounds();
-        let buffer = layout_text.buffer();
-        let text_format = layout_text.text_format();
-        let left = bounds.x;
-        let top = bounds.y;
-        let width = bounds.w;
-        let height = bounds.h;
-        let phys_height = height * dpi_y;
-
-        // 计算文本总高度
-        let mut total_h = 0.0f32;
-        for run in buffer.layout_runs() {
-            total_h += run.line_height;
-        }
-
-        // 计算段落对齐的 Y 偏移
-        let offset_y = match text_format.config.paragraph_alignment {
-            ParagraphAlignment::Center if phys_height > total_h => (phys_height - total_h) / 2.0,
-            ParagraphAlignment::Bottom if phys_height > total_h => phys_height - total_h,
-            _ => 0.0,
-        };
-
-        // 获取渲染变换
-        let transform = self.get_options_transform(options);
-
-        let draw_glyphs = |swash_cache: &mut cosmic_text::SwashCache,
-                           temp_system: &mut cosmic_text::FontSystem,
-                           render_target: &mut PixmapMut,
-                           clip_mask: Option<&tiny_skia::Mask>,
-                           render_transform: tiny_skia::Transform,
-                           override_color: Option<tiny_skia::Color>| {
-            for run in buffer.layout_runs() {
-                for glyph in run.glyphs.iter() {
-                    let current_brush = layout_text.brush_at(glyph.metadata).unwrap_or(brush);
-
-                    let has_rotation = render_transform.kx != 0.0 || render_transform.ky != 0.0;
-
-                    if has_rotation {
-                        let physical_glyph = glyph
-                            .physical((left * dpi_x, top * dpi_y + offset_y + run.line_y), 1.0);
-
-                        if let Some(commands) =
-                            swash_cache.get_outline_commands(temp_system, physical_glyph.cache_key)
-                        {
-                            let gx = physical_glyph.x as f32;
-                            let gy = physical_glyph.y as f32;
-
-                            let mut pb = tiny_skia::PathBuilder::new();
-                            for cmd in commands {
-                                match cmd {
-                                    cosmic_text::Command::MoveTo(v) => {
-                                        pb.move_to(gx + v.x, gy - v.y);
-                                    }
-                                    cosmic_text::Command::LineTo(v) => {
-                                        pb.line_to(gx + v.x, gy - v.y);
-                                    }
-                                    cosmic_text::Command::QuadTo(c, p) => {
-                                        pb.quad_to(gx + c.x, gy - c.y, gx + p.x, gy - p.y);
-                                    }
-                                    cosmic_text::Command::CurveTo(c1, c2, p) => {
-                                        pb.cubic_to(
-                                            gx + c1.x,
-                                            gy - c1.y,
-                                            gx + c2.x,
-                                            gy - c2.y,
-                                            gx + p.x,
-                                            gy - p.y,
-                                        );
-                                    }
-                                    cosmic_text::Command::Close => {
-                                        pb.close();
-                                    }
-                                }
-                            }
-
-                            if let Some(glyph_path) = pb.finish() {
-                                let fill_color = override_color.or_else(|| {
-                                    if let TinySkiaBrushHandle::Solid(c) = current_brush {
-                                        Some(*c)
-                                    } else {
-                                        None
-                                    }
-                                });
-
-                                let mut paint = Paint::default();
-                                paint.anti_alias = true;
-
-                                if let Some(c) = fill_color {
-                                    paint.set_color(c);
-                                } else {
-                                    Self::set_brush(current_brush, &mut paint);
-                                }
-
-                                let outline_transform =
-                                    render_transform.pre_scale(1.0 / dpi_x, 1.0 / dpi_y);
-
-                                render_target.fill_path(
-                                    &glyph_path,
-                                    &paint,
-                                    tiny_skia::FillRule::Winding,
-                                    outline_transform,
-                                    clip_mask,
-                                );
-                            }
-                        }
-                        continue;
-                    }
-
-                    let scale_x = (render_transform.sx * render_transform.sx
-                        + render_transform.ky * render_transform.ky)
-                        .sqrt();
-                    let scale_y = (render_transform.kx * render_transform.kx
-                        + render_transform.sy * render_transform.sy)
-                        .sqrt();
-                    let raster_scale = scale_x.max(scale_y).max(0.001);
-
-                    // 使用 glyph 的字体属性创建物理字形
-                    let physical_glyph = glyph.physical(
-                        (
-                            left * dpi_x * raster_scale,
-                            (top * dpi_y + offset_y + run.line_y) * raster_scale,
-                        ),
-                        raster_scale,
-                    );
-
-                    // 从缓存获取字形图像
-                    if let Some(image) =
-                        swash_cache.get_image(temp_system, physical_glyph.cache_key)
-                    {
-                        let gx = physical_glyph.x as f32 + image.placement.left as f32;
-                        let gy = physical_glyph.y as f32 - image.placement.top as f32;
-
-                        let logical_gx = gx / raster_scale;
-                        let logical_gy = gy / raster_scale;
-
-                        if image.placement.width == 0 || image.placement.height == 0 {
-                            continue;
-                        }
-
-                        // 创建 pixmap 并填充像素
-                        if let Some(mut pixmap) =
-                            Pixmap::new(image.placement.width, image.placement.height)
-                        {
-                            let pixels = pixmap.pixels_mut();
-                            let mut i = 0;
-
-                            // 确定基础字形颜色
-                            let mut base_glyph_color = override_color;
-                            if base_glyph_color.is_none() {
-                                if let TinySkiaBrushHandle::Solid(c) = current_brush {
-                                    let color_op = *c;
-                                    base_glyph_color = Some(color_op);
-                                }
-                            }
-
-                            // 根据图像内容类型处理像素
-                            match image.content {
-                                cosmic_text::SwashContent::SubpixelMask => {
-                                    for _y in 0..image.placement.height {
-                                        for _x in 0..image.placement.width {
-                                            let r = image.data[i * 3];
-                                            let g = image.data[i * 3 + 1];
-                                            let b = image.data[i * 3 + 2];
-                                            let a = ((r as u32 + g as u32 + b as u32) / 3) as f32
-                                                / 255.0;
-                                            pixels[i] = Self::get_glyph_pixel(
-                                                base_glyph_color,
-                                                a,
-                                                (a * 255.0).round() as u8,
-                                            );
-                                            i += 1;
-                                        }
-                                    }
-                                }
-                                cosmic_text::SwashContent::Mask => {
-                                    for _y in 0..image.placement.height {
-                                        for _x in 0..image.placement.width {
-                                            let a = image.data[i] as f32 / 255.0;
-                                            pixels[i] = Self::get_glyph_pixel(
-                                                base_glyph_color,
-                                                a,
-                                                image.data[i],
-                                            );
-                                            i += 1;
-                                        }
-                                    }
-                                }
-                                cosmic_text::SwashContent::Color => {
-                                    for _y in 0..image.placement.height {
-                                        for _x in 0..image.placement.width {
-                                            let a = image.data[i * 4 + 3];
-                                            if let Some(c) = base_glyph_color {
-                                                pixels[i] = Self::get_glyph_pixel(
-                                                    Some(c),
-                                                    a as f32 / 255.0,
-                                                    a,
-                                                );
-                                            } else {
-                                                let r = image.data[i * 4];
-                                                let g = image.data[i * 4 + 1];
-                                                let b = image.data[i * 4 + 2];
-                                                let color =
-                                                    tiny_skia::Color::from_rgba8(r, g, b, a);
-                                                pixels[i] = color.premultiply().to_color_u8();
-                                            }
-                                            i += 1;
-                                        }
-                                    }
-                                }
-                            }
-
-                            let inv_raster = 1.0 / raster_scale;
-
-                            // 处理渐变画笔
-                            if base_glyph_color.is_none() {
-                                let mut stops = Vec::new();
-                                let mut local_shader = None;
-
-                                let shader_transform = render_transform
-                                    .pre_translate(logical_gx, logical_gy)
-                                    .pre_scale(inv_raster, inv_raster)
-                                    .invert()
-                                    .unwrap_or(tiny_skia::Transform::identity());
-
-                                if let TinySkiaBrushHandle::Gradient { gradient } = current_brush {
-                                    match gradient {
-                                        Gradient::Linear { start, end, colors } => {
-                                            for (pos, c) in colors {
-                                                stops.push(tiny_skia::GradientStop::new(
-                                                    *pos,
-                                                    c.to_tiny_skia(),
-                                                ));
-                                            }
-                                            local_shader = tiny_skia::LinearGradient::new(
-                                                tiny_skia::Point::from_xy(start.0, start.1),
-                                                tiny_skia::Point::from_xy(end.0, end.1),
-                                                stops,
-                                                tiny_skia::SpreadMode::Pad,
-                                                shader_transform,
-                                            );
-                                        }
-                                        Gradient::Radial {
-                                            center,
-                                            radius,
-                                            colors,
-                                        } => {
-                                            for (pos, c) in colors {
-                                                stops.push(tiny_skia::GradientStop::new(
-                                                    *pos,
-                                                    c.to_tiny_skia(),
-                                                ));
-                                            }
-                                            local_shader = tiny_skia::RadialGradient::new(
-                                                tiny_skia::Point::from_xy(center.0, center.1),
-                                                0.0,
-                                                tiny_skia::Point::from_xy(center.0, center.1),
-                                                *radius,
-                                                stops,
-                                                tiny_skia::SpreadMode::Pad,
-                                                shader_transform,
-                                            );
-                                        }
-                                    }
-                                }
-
-                                if let Some(shader) = local_shader {
-                                    let mut mask_paint = Paint::default();
-                                    mask_paint.shader = shader;
-                                    mask_paint.blend_mode = tiny_skia::BlendMode::SourceIn;
-                                    mask_paint.anti_alias = true;
-
-                                    if let Some(rect) = tiny_skia::Rect::from_xywh(
-                                        0.0,
-                                        0.0,
-                                        image.placement.width as f32,
-                                        image.placement.height as f32,
-                                    ) {
-                                        pixmap.fill_rect(
-                                            rect,
-                                            &mask_paint,
-                                            tiny_skia::Transform::identity(),
-                                            None,
-                                        );
-                                    }
-                                }
-                            }
-
-                            // 计算局部变换
-                            let local_transform = render_transform
-                                .pre_translate(logical_gx, logical_gy)
-                                .pre_scale(inv_raster, inv_raster);
-
-                            let mut pixmap_paint = PixmapPaint::default();
-                            pixmap_paint.quality = tiny_skia::FilterQuality::Bicubic;
-
-                            // 绘制 pixmap 到目标
-                            render_target.draw_pixmap(
-                                0,
-                                0,
-                                pixmap.as_ref(),
-                                &pixmap_paint,
-                                local_transform,
-                                clip_mask,
-                            );
-                        }
-                    }
-                }
-            }
-        };
-
-        // ====================================================================
-        // 第三阶段：绘制阴影（如果有）
-        // ====================================================================
-        let mut font_system = FONT_SYSTEM.lock();
-        if let Some(opts) = options {
-            if let Some(shadow) = &opts.shadow {
-                let shadow_color = shadow.color.to_tiny_skia();
-
-                // ------------------------------------------------------------
-                // 子阶段 3.1：硬阴影（无模糊）
-                // ------------------------------------------------------------
-                if shadow.blur_radius <= 0.0 {
-                    let shadow_transform =
-                        transform.post_translate(shadow.offset_x, shadow.offset_y);
-                    let (cache, mut p, c) = self.split_pixmap_and_cache();
-                    draw_glyphs(
-                        cache,
-                        &mut font_system,
-                        &mut p,
-                        c,
-                        shadow_transform,
-                        Some(shadow_color),
-                    );
-                }
-                // ------------------------------------------------------------
-                // 子阶段 3.2：软阴影（有模糊）
-                // ------------------------------------------------------------
-                else {
-                    // 步骤 1：从变换中移除旋转（用于离屏渲染）
-                    let base_transform = self.get_current_transform();
-
-                    let pad = (shadow.blur_radius.ceil() * 3.0).max(0.0);
-                    let pad_log = pad;
-
-                    // 计算文本边界框
-                    let mut bb_min_x = f32::MAX;
-                    let mut bb_min_y = f32::MAX;
-                    let mut bb_max_x = f32::MIN;
-                    let mut bb_max_y = f32::MIN;
-
-                    for run in buffer.layout_runs() {
-                        for glyph in run.glyphs.iter() {
-                            let px = left + glyph.x / dpi_x;
-                            let py = top + offset_y / dpi_y + run.line_y / dpi_y;
-                            bb_min_x = bb_min_x.min(px);
-                            bb_min_y = bb_min_y.min(py - run.line_height / dpi_y);
-                            bb_max_x = bb_max_x.max(px + glyph.w / dpi_x);
-                            bb_max_y = bb_max_y.max(py + run.line_height / dpi_y);
-                        }
-                    }
-                    if bb_min_x > bb_max_x {
-                        bb_min_x = left;
-                        bb_max_x = left + width;
-                        bb_min_y = top;
-                        bb_max_y = top + height;
-                    }
-
-                    let sw = ((bb_max_x - bb_min_x + pad_log * 2.0) * dpi_x).ceil() as u32;
-                    let sh = ((bb_max_y - bb_min_y + pad_log * 2.0) * dpi_y).ceil() as u32;
-
-                    if sw > 0 && sh > 0 && sw < 8192 && sh < 8192 {
-                        if let Some(mut shadow_pixmap) = Pixmap::new(sw, sh) {
-                            shadow_pixmap.fill(tiny_skia::Color::TRANSPARENT);
-
-                            // 步骤 2：将字形绘制到阴影 pixmap（无旋转）
-                            let bounds_transform = base_transform
-                                .pre_translate(-bb_min_x + pad_log, -bb_min_y + pad_log);
-                            let swash_cache = &mut self.swash_cache;
-                            draw_glyphs(
-                                swash_cache,
-                                &mut font_system,
-                                &mut shadow_pixmap.as_mut(),
-                                None,
-                                bounds_transform,
-                                Some(shadow_color),
-                            );
-
-                            // 步骤 3：模糊处理
-                            let blur_px =
-                                (shadow.blur_radius * 2.0 * dpi_x).round().max(1.0) as u32;
-                            Self::fast_blur(
-                                shadow_pixmap.pixels_mut(),
-                                sw as usize,
-                                sh as usize,
-                                blur_px,
-                            )
-                            .ok();
-
-                            // 步骤 4：将模糊后的阴影合成到屏幕上
-                            let user_xform = if transform != base_transform {
-                                base_transform
-                                    .invert()
-                                    .map(|inv| inv.pre_concat(transform))
-                                    .unwrap_or(tiny_skia::Transform::identity())
-                            } else {
-                                tiny_skia::Transform::identity()
-                            };
-
-                            let shadow_draw_transform = user_xform.pre_translate(
-                                bb_min_x - pad_log + shadow.offset_x,
-                                bb_min_y - pad_log + shadow.offset_y,
-                            );
-
-                            self.with_current_pixmap(|p, c| {
-                                let mut shadow_paint = PixmapPaint::default();
-                                shadow_paint.quality = tiny_skia::FilterQuality::Bicubic;
-                                p.draw_pixmap(
-                                    0,
-                                    0,
-                                    shadow_pixmap.as_ref(),
-                                    &shadow_paint,
-                                    shadow_draw_transform,
-                                    c,
-                                );
-                            });
-                        }
-                    }
-                }
-            }
-        }
-
-        let (cache, mut p, c) = self.split_pixmap_and_cache();
-        draw_glyphs(cache, &mut font_system, &mut p, c, transform, None);
-
-        Ok(())
+        self.draw_layout_text_impl(layout_text, brush, options)
     }
 
-    fn draw_path(
+    fn draw_path_ex(
         &mut self,
         path: &Path,
-        brush: &Self::BrushHandle,
+        brush: &Self::Brush,
         stroke_width: f32,
         options: Option<&PathDrawOptions>,
     ) -> Result<(), Self::Error> {
@@ -1602,10 +1194,10 @@ impl RenderContext for TinySkiaRenderer {
         Ok(())
     }
 
-    fn fill_path(
+    fn fill_path_ex(
         &mut self,
         path: &Path,
-        brush: &Self::BrushHandle,
+        brush: &Self::Brush,
         options: Option<&PathDrawOptions>,
     ) -> Result<(), Self::Error> {
         let _timer = FuncTimer::new("fill_path");
@@ -1640,14 +1232,14 @@ impl RenderContext for TinySkiaRenderer {
         Ok(())
     }
 
-    fn draw_quad(
+    fn draw_quad_ex(
         &mut self,
         left: f32,
         top: f32,
         width: f32,
         height: f32,
         border_width: f32,
-        brush: &Self::BrushHandle,
+        brush: &Self::Brush,
         options: Option<&PathDrawOptions>,
     ) -> Result<(), Self::Error> {
         let _timer = FuncTimer::new("draw_quad");
@@ -1670,13 +1262,13 @@ impl RenderContext for TinySkiaRenderer {
         Ok(())
     }
 
-    fn fill_quad(
+    fn fill_quad_ex(
         &mut self,
         left: f32,
         top: f32,
         width: f32,
         height: f32,
-        brush: &Self::BrushHandle,
+        brush: &Self::Brush,
         corner_radius: Option<f32>,
         options: Option<&PathDrawOptions>,
     ) -> Result<(), Self::Error> {
@@ -1891,10 +1483,12 @@ impl RenderContext for TinySkiaRenderer {
             let target = target as usize;
             if self.clip_stack.len() > target {
                 self.clip_stack.truncate(target);
+                self.clip_rect_stack.truncate(target);
             }
         } else {
             if !self.clip_stack.is_empty() {
                 self.clip_stack.pop();
+                self.clip_rect_stack.pop();
             }
         }
         self.update_clip_mask();
@@ -1981,5 +1575,96 @@ impl RenderContext for TinySkiaRenderer {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 将预乘颜色转换成便于断言的元组。
+    fn rgba(c: PremultipliedColorU8) -> (u8, u8, u8, u8) {
+        (c.red(), c.green(), c.blue(), c.alpha())
+    }
+
+    /// 不透明背景上的灰度覆盖率混合。
+    #[test]
+    fn blend_glyph_pixel_blends_by_coverage() {
+        let white = PremultipliedColorU8::from_rgba(255, 255, 255, 255).unwrap();
+
+        let black = PremultipliedColorU8::from_rgba(0, 0, 0, 255).unwrap();
+
+        let out = TinySkiaRenderer::blend_glyph_pixel(white, black, 127.5);
+
+        assert_eq!(rgba(out), (128, 128, 128, 255));
+    }
+
+    /// 完全不透明的文字绘制到透明背景。
+    #[test]
+    fn blend_glyph_pixel_over_transparent_background() {
+        let red = PremultipliedColorU8::from_rgba(255, 0, 0, 255).unwrap();
+
+        let out =
+            TinySkiaRenderer::blend_glyph_pixel(PremultipliedColorU8::TRANSPARENT, red, 255.0);
+
+        assert_eq!(rgba(out), (255, 0, 0, 255));
+    }
+
+    /// 透明背景上的抗锯齿边缘。
+    /// 原来的混合算法无法通过这个测试。
+    #[test]
+    fn blend_glyph_pixel_partial_coverage_on_transparent() {
+        let red = PremultipliedColorU8::from_rgba(255, 0, 0, 255).unwrap();
+
+        let out =
+            TinySkiaRenderer::blend_glyph_pixel(PremultipliedColorU8::TRANSPARENT, red, 127.5);
+
+        assert_eq!(rgba(out), (128, 0, 0, 128));
+    }
+
+    /// 画笔自身的透明度必须保留。
+    #[test]
+    fn blend_glyph_pixel_respects_brush_alpha() {
+        let red = tiny_skia::ColorU8::from_rgba(255, 0, 0, 128).premultiply();
+
+        let out =
+            TinySkiaRenderer::blend_glyph_pixel(PremultipliedColorU8::TRANSPARENT, red, 255.0);
+
+        assert_eq!(rgba(out), (128, 0, 0, 128));
+    }
+
+    /// 完全透明的画笔不能修改目标颜色。
+    #[test]
+    fn blend_glyph_pixel_transparent_brush_is_noop() {
+        let dst = PremultipliedColorU8::from_rgba(10, 20, 30, 255).unwrap();
+
+        let out =
+            TinySkiaRenderer::blend_glyph_pixel(dst, PremultipliedColorU8::TRANSPARENT, 255.0);
+
+        assert_eq!(rgba(out), rgba(dst));
+    }
+
+    /// 半透明前景与半透明背景进行混合。
+    #[test]
+    fn blend_glyph_pixel_over_translucent_background() {
+        let dst = PremultipliedColorU8::from_rgba(0, 0, 128, 128).unwrap();
+
+        let src = PremultipliedColorU8::from_rgba(128, 0, 0, 128).unwrap();
+
+        let out = TinySkiaRenderer::blend_glyph_pixel(dst, src, 255.0);
+
+        assert_eq!(rgba(out), (128, 0, 64, 192));
+    }
+
+    /// 字形覆盖率为零时，不允许修改目标像素。
+    #[test]
+    fn blend_glyph_pixel_zero_coverage_is_noop() {
+        let dst = PremultipliedColorU8::from_rgba(10, 20, 30, 255).unwrap();
+
+        let src = PremultipliedColorU8::from_rgba(255, 0, 0, 255).unwrap();
+
+        let out = TinySkiaRenderer::blend_glyph_pixel(dst, src, 0.0);
+
+        assert_eq!(rgba(out), rgba(dst));
     }
 }

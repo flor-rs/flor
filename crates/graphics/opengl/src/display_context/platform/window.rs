@@ -1,6 +1,6 @@
 use crate::display_context::DisplayContext;
 use crate::error::GlError;
-use crate::GlConfig;
+use crate::renderer::GlConfig;
 use std::ffi::OsStr;
 use std::os::windows::prelude::OsStrExt;
 use std::ptr::null;

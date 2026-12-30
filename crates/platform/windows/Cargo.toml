@@ -16,7 +16,7 @@ categories.workspace = true
 [features]
 theme-change = ["windows/Win32_System_Registry", "flor-base/theme-change"]
 monitor = ["flor-base/monitor"]
-drag-drop = ["rustc-hash", "windows/Win32_System_DataExchange", "windows/Win32_System_Memory", "windows/Win32_UI", "windows/Win32_UI_Shell", "flor-base/drag-drop"]
+drag-drop = ["windows/Win32_System_DataExchange", "windows/Win32_System_Memory", "windows/Win32_UI", "windows/Win32_UI_Shell", "flor-base/drag-drop"]
 tray = ["flor-base/tray", "slotmap", "windows/Win32_UI_Shell", "windows/Win32_UI_WindowsAndMessaging"]
 hi-dpi = []
 win7-compat = ["windows/Win32_System_LibraryLoader"]
@@ -25,7 +25,7 @@ event-loop-wakeup = ["windows/Win32_System_Threading"]
 cross-thread-window-creation = ["event-loop-wakeup"]
 [dependencies]
 once_cell = { workspace = true }
-rustc-hash = { workspace = true, optional = true }
+rustc-hash = { workspace = true }
 log = { workspace = true }
 flor-base = { workspace = true, features = ["platform"] }
 windows-core = { workspace = true }

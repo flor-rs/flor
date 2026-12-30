@@ -1,6 +1,6 @@
 mod platform;
 use crate::error::GlError;
-use crate::GlConfig;
+use crate::renderer::GlConfig;
 pub use platform::*;
 
 pub trait DisplayContext: Send + Sync {

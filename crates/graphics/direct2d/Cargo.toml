@@ -20,9 +20,11 @@ memory-font = ["flor-base/memory-font", "windows-core", "windows/Foundation"]
 [dependencies]
 log = { workspace = true }
 thiserror = { workspace = true }
-flor-base = { workspace = true, features = ["graphics"] }
+flor-base = { workspace = true, features = ["graphics", "direct2d"] }
+foldhash = { workspace = true }
 lru = { workspace = true }
 parking_lot = { workspace = true }
+rustc-hash = { workspace = true }
 windows = { workspace = true, features = ["Win32_Foundation",
     "Win32_System_Com",
     "Foundation_Numerics",

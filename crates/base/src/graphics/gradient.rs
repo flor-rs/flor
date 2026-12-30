@@ -1,7 +1,7 @@
 use crate::types::Color;
 
 /// 渐变类型，可用于 Gradient Brush
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Gradient {
     /// 线性渐变
     Linear {

@@ -56,7 +56,7 @@ log = { workspace = true }
 once_cell = { workspace = true }
 rustc-hash = { workspace = true }
 thiserror = { workspace = true }
-flor-base = { workspace = true, features = ["graphics", "text-layout"] }
+flor-base = { workspace = true, features = ["graphics"] }
 flor-macros = { workspace = true }
 #graphics-opengl = { workspace = true, optional = true }
 flor-graphics-direct2d = { workspace = true, optional = true }

@@ -6,7 +6,7 @@ use flor_base::platform::{
 };
 use once_cell::sync::Lazy;
 use parking_lot::RwLock;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, InvalidateRect,
@@ -67,8 +67,8 @@ static CLASS_NAME: Lazy<Vec<u16>> = Lazy::new(|| {
     class_name
 });
 
-static WINDOW_CORNER_RADIUS: Lazy<RwLock<HashMap<isize, f32>>> =
-    Lazy::new(|| RwLock::new(HashMap::new()));
+static WINDOW_CORNER_RADIUS: Lazy<RwLock<FxHashMap<isize, f32>>> =
+    Lazy::new(|| RwLock::new(FxHashMap::default()));
 
 fn set_window_corner_radius(window_id: WindowId, width: u32, height: u32, radius: f32) {
     let radius = radius.max(0.0).round() as i32;

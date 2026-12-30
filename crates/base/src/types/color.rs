@@ -19,7 +19,7 @@ use thiserror::Error;
 //    See the License for the specific language governing permissions and
 //    limitations under the License.
 
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Color {
     pub r: u8,
     pub g: u8,

@@ -1,5 +1,6 @@
+use crate::base::graphics::Font;
 use crate::error::Error;
-use crate::render::FlorRenderer;
+use crate::render::{FlorFont, FlorRenderer};
 use crate::view::ViewId;
 use crate::view::{ControlState, View};
 use crate::windows::{WindowEntryVisit, WINDOW_ENTRY_MAP};
@@ -41,8 +42,6 @@ impl View for WindowId {
         let (w, _) = self.get_client_size()?;
 
         // --- FPS ---
-        let mut text_format = render.create_text_format("")?;
-
         let fps = {
             let fps = entry.fps.load(Ordering::Acquire);
             if fps < 0 {
@@ -62,17 +61,17 @@ impl View for WindowId {
         let fps_x = w as f32 - fps_box_width - margin_right;
         let fps_y = margin_top;
 
-        let fps_brush = render.create_solid_color_brush(Color::from_hex_str("FF4500")?, None)?;
+        let fps_brush = render.create_solid_color_brush(Color::from_hex_str("FF4500")?)?;
+        let font = FlorFont::create("");
 
         render.draw_text(
             &format!("FPS: {}", fps),
-            &mut text_format,
+            &font,
             fps_x,
             fps_y,
             fps_box_width,
             30.0,
             &fps_brush,
-            None,
         )?;
 
         Ok(())

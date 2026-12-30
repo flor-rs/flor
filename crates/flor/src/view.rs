@@ -2,8 +2,8 @@ use crate::error::Error;
 use crate::log_error::ResultLogExt;
 use crate::min_wait_time::MinWaitTime;
 #[cfg(feature = "svg")]
-use crate::render::FlorSvgHandle;
-use crate::render::{FlorImageHandle, FlorRenderer, FlorRendererError, LoadRenderResource};
+use crate::render::FlorSvg;
+use crate::render::{FlorImage, FlorRenderer, FlorRendererError, LoadRenderResource};
 use crate::view::resolver::ComputedLayout;
 use crate::windows::render_from_view_id;
 use flor_base::graphics::RenderContext;
@@ -1068,7 +1068,7 @@ pub trait View {
 }
 
 impl<T: View> LoadRenderResource for T {
-    fn load_image(&self, image: &[u8]) -> Result<FlorImageHandle, FlorRendererError> {
+    fn load_image(&self, image: &[u8]) -> Result<FlorImage, FlorRendererError> {
         if let Some(x) = render_from_view_id(self.view_id()) {
             let mut render = x.write();
             render.create_image_from_bytes(&image)
@@ -1083,7 +1083,7 @@ impl<T: View> LoadRenderResource for T {
         width: u32,
         height: u32,
         delays: Vec<u16>,
-    ) -> Result<FlorImageHandle, FlorRendererError> {
+    ) -> Result<FlorImage, FlorRendererError> {
         if let Some(x) = render_from_view_id(self.view_id()) {
             let mut render = x.write();
             render.create_image_from_raw_bytes(raw_bytes, width, height, delays)
@@ -1093,7 +1093,7 @@ impl<T: View> LoadRenderResource for T {
     }
 
     #[cfg(feature = "svg")]
-    fn load_svg(&self, svg: &[u8]) -> Result<FlorSvgHandle, FlorRendererError> {
+    fn load_svg(&self, svg: &[u8]) -> Result<FlorSvg, FlorRendererError> {
         if let Some(x) = render_from_view_id(self.view_id()) {
             let mut render = x.write();
             render.create_svg(svg)

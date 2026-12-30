@@ -16,19 +16,23 @@ memory-font = ["flor-base/memory-font"]
 [dependencies]
 usvg = { workspace = true, optional = true }
 resvg = { workspace = true, optional = true }
-cosmic-text = { workspace = true }
+swash = { workspace = true }
 tiny-skia = { workspace = true }
 thiserror = { workspace = true }
 parking_lot = { workspace = true }
 log = { workspace = true }
 image = { workspace = true, default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
-flor-base = { workspace = true, features = ["graphics", "text-layout"] }
+flor-base = { workspace = true, features = ["parley-text", "tiny-skia"] }
 windows = { workspace = true, features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",
 ] }
 slotmap = { workspace = true }
 libblur = { workspace = true }
+parley = { workspace = true }
+once_cell = { workspace = true }
+lru = { workspace = true }
+rustc-hash = { workspace = true }
 
 [lints]
 workspace = true

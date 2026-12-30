@@ -1,10 +1,10 @@
 #[cfg(feature = "tiny-skia")]
-use crate::graphics_cpu::handle::TinySkiaSurfaceId;
-#[cfg(feature = "direct2d")]
-use crate::graphics_gpu::handle::D2DSurfaceId;
+use crate::graphics_cpu::types::TinySkiaSurfaceId;
 #[cfg(feature = "opengl")]
-use crate::graphics_gpu::handle::GlSurfaceId;
-use flor_base::graphics::SurfaceId;
+use crate::graphics_gpu::renderer::types::GlSurfaceId;
+#[cfg(feature = "direct2d")]
+use crate::graphics_gpu::types::D2DSurfaceId;
+use flor_base::graphics::types::SurfaceId;
 
 #[derive(Debug, Clone)]
 pub enum FlorSurfaceId {
